@@ -6,9 +6,9 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    database_url: str = (
-        "postgresql+asyncpg://flowforge:flowforge@localhost:5432/flowforge"
-    )
+    # Required, no default: a missing DATABASE_URL should fail loudly at startup,
+    # not silently fall back to a hardcoded connection string.
+    database_url: str
     app_version: str = "0.1.0"
 
 
