@@ -51,4 +51,14 @@ class Workflow(Base, TenantScopedMixin):
     # loaded row before applying any change, and 409s on mismatch.
     lock_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
+    # Webhook trigger fields (migration 0006). Two different things: token is
+    # a public routing identifier (the URL path segment — safe to return from
+    # GET), secret is the HMAC key (never returned except immediately after
+    # POST .../webhook-secret/rotate). Both nullable — a workflow only gets
+    # them once its webhook is first enabled.
+    webhook_token: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), unique=True, nullable=True
+    )
+    webhook_secret: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
     __mapper_args__ = {"version_id_col": lock_version}
