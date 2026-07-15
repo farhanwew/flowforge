@@ -18,7 +18,14 @@ services:
   api:
     build: ./backend
     environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-flowforge}:${POSTGRES_PASSWORD:-flowforge}@db:5432/${POSTGRES_DB:-flowforge}
+      # Runtime role — restricted, subject to RLS unconditionally (see
+      # backend/app/config.py for why this must NOT be the superuser).
+      DATABASE_URL: postgresql+asyncpg://flowforge_app:${APP_DB_PASSWORD:-flowforge_app_dev_only}@db:5432/${POSTGRES_DB:-flowforge}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:-flowforge_app_dev_only}
+      # Admin/superuser role — migrations only. entrypoint.sh runs
+      # `alembic upgrade head` (which also creates the flowforge_app role
+      # above) before starting uvicorn.
+      ADMIN_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-flowforge}:${POSTGRES_PASSWORD:-flowforge}@db:5432/${POSTGRES_DB:-flowforge}
     ports:
       - "8000:8000"
     depends_on:
