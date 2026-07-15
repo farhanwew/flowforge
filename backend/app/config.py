@@ -39,5 +39,10 @@ class Settings(BaseSettings):
     def cors_origins_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_allow_origins.split(",") if origin.strip()]
 
+    # Token-bucket rate limiting, keyed per (tenant, user) — see
+    # Prompts/04-workflow-crud.md. In-memory, single-instance MVP.
+    rate_limit_capacity: int = 20
+    rate_limit_refill_per_second: float = 0.5
+
 
 settings = Settings()

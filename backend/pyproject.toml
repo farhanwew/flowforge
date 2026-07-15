@@ -36,11 +36,18 @@ target-version = "py312"
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.ruff.lint.flake8-bugbear]
-# FastAPI's DI pattern is `param: T = Depends(...)` by design — B008 exists to
-# catch accidental mutable-default bugs, not this idiom. Without this, every
-# route/dependency in the auth module (and everything downstream that uses
-# FastAPI DI) would need a per-line noqa.
-extend-immutable-calls = ["fastapi.Depends", "fastapi.params.Depends"]
+# FastAPI's DI pattern is `param: T = Depends(...)` / `param: T = Query(...)`
+# by design — B008 exists to catch accidental mutable-default bugs, not this
+# idiom. `require(...)` is our own dependency-factory (returns a Depends-
+# wrapped closure), same shape. Without this, every route/dependency using
+# FastAPI DI would need a per-line noqa.
+extend-immutable-calls = [
+    "fastapi.Depends",
+    "fastapi.params.Depends",
+    "fastapi.Query",
+    "fastapi.params.Query",
+    "app.auth.dependencies.require",
+]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
