@@ -31,6 +31,27 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    healthcheck:
+      # No curl in the slim image — use Python (always present) instead.
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  worker:
+    build: ./backend
+    # Skips entrypoint.sh entirely (no migration re-run — depends_on api
+    # being healthy already guarantees migrations ran) and goes straight to
+    # the worker's poll loop.
+    entrypoint: ["python", "-m", "app.worker.main"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://flowforge_app:${APP_DB_PASSWORD:-flowforge_app_dev_only}@db:5432/${POSTGRES_DB:-flowforge}
+      ADMIN_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-flowforge}:${POSTGRES_PASSWORD:-flowforge}@db:5432/${POSTGRES_DB:-flowforge}
+    depends_on:
+      api:
+        condition: service_healthy
 
   web:
     build: ./web
