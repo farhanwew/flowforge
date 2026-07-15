@@ -20,7 +20,11 @@ jobs:
           --health-cmd "pg_isready -U flowforge"
           --health-interval 5s --health-timeout 3s --health-retries 10
     env:
-      DATABASE_URL: postgresql+asyncpg://flowforge:flowforge@localhost:5432/flowforge
+      # Runtime/test role — restricted, subject to RLS unconditionally.
+      DATABASE_URL: postgresql+asyncpg://flowforge_app:flowforge_app_dev_only@localhost:5432/flowforge
+      APP_DB_PASSWORD: flowforge_app_dev_only
+      # Admin/superuser role — migrations only (also creates flowforge_app).
+      ADMIN_DATABASE_URL: postgresql+asyncpg://flowforge:flowforge@localhost:5432/flowforge
     defaults:
       run:
         working-directory: backend
@@ -32,6 +36,8 @@ jobs:
         run: uv sync
       - name: Lint
         run: uv run ruff check .
+      - name: Migrate
+        run: uv run alembic upgrade head
       - name: Test
         run: uv run pytest -q
 
