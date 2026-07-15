@@ -3,7 +3,7 @@
 A real-time, multi-tenant workflow orchestration engine. See [`PLAN.md`](./PLAN.md) for the
 architecture and [`APP_DETAILS.md`](./APP_DETAILS.md) for the full spec.
 
-> **Status:** Workflow CRUD & versioning (branch 04). Branch 08 replaces this README with the full
+> **Status:** Triggers -- manual, cron, webhook (branch 05). Branch 08 replaces this README with the full
 > setup / architecture / trade-offs writeup.
 
 ## Run the whole stack
@@ -44,6 +44,7 @@ curl -X POST http://localhost:8000/api/auth/login \
 - **DAG engine:** [`docs/engine.md`](./docs/engine.md) — run/step lifecycle and the claim → execute → notify flow, with diagrams.
 - **Auth:** [`docs/auth.md`](./docs/auth.md) — JWT + refresh token flow, RBAC matrix, tenant-context bridge, with a sequence diagram.
 - **Workflow CRUD:** [`docs/workflow-crud.md`](./docs/workflow-crud.md) — cursor pagination, optimistic concurrency, copy-forward versioning, rate limiting, with diagrams.
+- **Triggers:** [`docs/triggers.md`](./docs/triggers.md) — manual/cron/webhook, the shared enqueue path, HMAC signing, and no-double-fire scheduling, with diagrams.
 - **Architecture decisions:** [`docs/adr/`](./docs/adr/) — tenant isolation, execution model, AI feature choice.
 
 Two database roles are in play, deliberately:
@@ -83,4 +84,4 @@ npm run dev                               # http://localhost:5173, proxies /api 
 - `web/` — React + TypeScript (Vite) SPA
 - `Prompts/` — per-feature build prompts + shared context
 - `docs/adr/` — architecture decision records
-- `docs/data-model.md`, `docs/query-optimization.md`, `docs/engine.md`, `docs/auth.md`, `docs/workflow-crud.md` — architecture docs
+- `docs/data-model.md`, `docs/query-optimization.md`, `docs/engine.md`, `docs/auth.md`, `docs/workflow-crud.md`, `docs/triggers.md` — architecture docs

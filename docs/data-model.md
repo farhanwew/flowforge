@@ -22,6 +22,7 @@ erDiagram
     WORKFLOWS ||--o{ WORKFLOW_VERSIONS : "has versions"
     WORKFLOWS ||--o| WORKFLOW_VERSIONS : "current_version_id"
     WORKFLOWS ||--o{ RUNS : "triggers"
+    WORKFLOWS ||--o{ SCHEDULES : "has"
 
     WORKFLOW_VERSIONS ||--o{ WORKFLOW_VERSIONS : "source_version_id (rollback)"
     WORKFLOW_VERSIONS ||--o{ RUNS : "pinned by"
@@ -54,6 +55,8 @@ erDiagram
         uuid created_by FK
         boolean is_active
         int lock_version "optimistic concurrency (branch 04)"
+        uuid webhook_token UK "public routing id, nullable (branch 05)"
+        varchar webhook_secret "HMAC key, nullable, never returned by GET"
         timestamptz deleted_at "soft delete"
         timestamptz created_at
         timestamptz updated_at
@@ -116,6 +119,17 @@ erDiagram
         timestamptz revoked_at
         timestamptz created_at
     }
+
+    SCHEDULES {
+        uuid id PK
+        uuid tenant_id FK
+        uuid workflow_id FK
+        varchar cron_expr
+        varchar timezone "IANA tz name, evaluated via zoneinfo"
+        boolean active
+        timestamptz last_fired_at "double-fire guard (branch 05)"
+        timestamptz created_at
+    }
 ```
 
 ## Notes that don't fit in a diagram
@@ -146,3 +160,13 @@ erDiagram
   /workflows/{id}` (branch 04) — a dedicated counter, not the same thing as
   `WORKFLOW_VERSIONS.version_number` (the DAG content version). See
   [`Prompts/04-workflow-crud.md`](../Prompts/04-workflow-crud.md).
+- **`SCHEDULES` is fully RLS-scoped** (unlike `REFRESH_TOKENS`) — Editor+
+  manages their own tenant's schedules under `tenant_scoped_session`. The
+  scheduler's poll loop that actually fires them still reads across all
+  tenants via the admin connection (same shape as the worker's claim query
+  in `docs/engine.md`), which bypasses RLS regardless. See
+  [`docs/triggers.md`](./triggers.md).
+- **`WORKFLOWS.webhook_token` vs `webhook_secret`** are two different
+  things: the token is a public routing identifier (safe in a URL, returned
+  by `GET`); the secret is the HMAC key, returned only once, immediately
+  after `POST .../webhook-secret/rotate`.
