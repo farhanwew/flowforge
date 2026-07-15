@@ -16,6 +16,7 @@ class RunStatus(enum.StrEnum):
     FAILED = "failed"
     TIMED_OUT = "timed_out"
     CANCELLED = "cancelled"
+    INTERRUPTED = "interrupted"
 
 
 class TriggerType(enum.StrEnum):
@@ -52,3 +53,8 @@ class Run(Base, TenantScopedMixin, TimestampMixin):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The worker's claim mechanism (migration 0003) — set when a worker claims
+    # a pending run; heartbeat_at is refreshed while executing so a sweep can
+    # detect and re-claim runs whose worker died mid-execution.
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
