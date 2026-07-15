@@ -3,7 +3,7 @@
 A real-time, multi-tenant workflow orchestration engine. See [`PLAN.md`](./PLAN.md) for the
 architecture and [`APP_DETAILS.md`](./APP_DETAILS.md) for the full spec.
 
-> **Status:** Data layer (branch 01). Branch 08 replaces this README with the full
+> **Status:** DAG engine (branch 02). Branch 08 replaces this README with the full
 > setup / architecture / trade-offs writeup.
 
 ## Run the whole stack
@@ -31,6 +31,7 @@ docker compose exec api python -m app.seed
 
 - **Data model:** [`docs/data-model.md`](./docs/data-model.md) — full ER diagram and schema notes.
 - **Query optimization:** [`docs/query-optimization.md`](./docs/query-optimization.md) — EXPLAIN before/after on the run-history hot query.
+- **DAG engine:** [`docs/engine.md`](./docs/engine.md) — run/step lifecycle and the claim → execute → notify flow, with diagrams.
 - **Architecture decisions:** [`docs/adr/`](./docs/adr/) — tenant isolation, execution model, AI feature choice.
 
 Two database roles are in play, deliberately:
@@ -50,7 +51,8 @@ export ADMIN_DATABASE_URL="postgresql+asyncpg://flowforge:flowforge@localhost:54
 uv run alembic upgrade head             # creates schema + the flowforge_app role
 uv run python -m app.seed               # optional sample data
 uv run uvicorn app.main:app --reload    # http://localhost:8000
-uv run pytest                           # full test suite (RLS, rollback, constraints)
+uv run python -m app.worker.main        # the worker (claims + executes runs)
+uv run pytest                           # full test suite (RLS, rollback, constraints, engine)
 ```
 
 **Frontend** (needs Node 20+):
@@ -63,8 +65,10 @@ npm run dev                               # http://localhost:5173, proxies /api 
 
 ## Layout
 
-- `backend/` — FastAPI + SQLAlchemy async + Alembic (engine, API, worker land in later branches)
+- `backend/app/engine/` — DAG parser/validator, dependency-driven executor, step handlers
+- `backend/app/worker/` — claim/execute/notify + heartbeat sweep (runs as its own container)
+- `backend/` — FastAPI + SQLAlchemy async + Alembic
 - `web/` — React + TypeScript (Vite) SPA
 - `Prompts/` — per-feature build prompts + shared context
 - `docs/adr/` — architecture decision records
-- `docs/data-model.md`, `docs/query-optimization.md` — data layer documentation
+- `docs/data-model.md`, `docs/query-optimization.md`, `docs/engine.md` — architecture docs
