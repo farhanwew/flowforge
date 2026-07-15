@@ -3,7 +3,7 @@
 A real-time, multi-tenant workflow orchestration engine. See [`PLAN.md`](./PLAN.md) for the
 architecture and [`APP_DETAILS.md`](./APP_DETAILS.md) for the full spec.
 
-> **Status:** Walking skeleton (branch 00). Branch 08 replaces this README with the full
+> **Status:** Data layer (branch 01). Branch 08 replaces this README with the full
 > setup / architecture / trade-offs writeup.
 
 ## Run the whole stack
@@ -13,22 +13,44 @@ cp .env.example .env
 docker compose up --build
 ```
 
-Then open **http://localhost:8080** — the dashboard should show a green
-`✅ API ok · DB ok` panel, proving the React → FastAPI → Postgres path end to end.
+Migrations run automatically before the API starts serving (see
+`backend/entrypoint.sh`). Then open **http://localhost:8080** — the dashboard
+should show a green `✅ API ok · DB ok` panel.
 
 - Dashboard (web): http://localhost:8080
 - API health: http://localhost:8000/api/health
-- Postgres: localhost:5432 (`flowforge` / `flowforge`)
+- Postgres: localhost:5432 (admin: `flowforge` / `flowforge`)
+
+To seed sample data (one tenant, three users, one workflow + version):
+
+```bash
+docker compose exec api python -m app.seed
+```
+
+## Architecture overview
+
+- **Data model:** [`docs/data-model.md`](./docs/data-model.md) — full ER diagram and schema notes.
+- **Query optimization:** [`docs/query-optimization.md`](./docs/query-optimization.md) — EXPLAIN before/after on the run-history hot query.
+- **Architecture decisions:** [`docs/adr/`](./docs/adr/) — tenant isolation, execution model, AI feature choice.
+
+Two database roles are in play, deliberately:
+
+- **`flowforge`** (superuser/owner) — used only for migrations and seeding. Set via `ADMIN_DATABASE_URL`.
+- **`flowforge_app`** (restricted, non-superuser) — used by the API/worker at runtime, set via `DATABASE_URL`. This is what makes Row-Level Security actually enforce: Postgres superusers bypass RLS unconditionally, so request-serving code must never connect as the admin role.
 
 ## Run pieces individually (dev)
 
-**Backend** (needs [uv](https://docs.astral.sh/uv/) + a running Postgres):
+**Backend** (needs [uv](https://docs.astral.sh/uv/) + a running Postgres — `docker compose up db` is the easiest way to get one):
 
 ```bash
 cd backend
 uv sync
-uv run uvicorn app.main:app --reload      # http://localhost:8000
-uv run pytest                             # tests (needs DATABASE_URL)
+export DATABASE_URL="postgresql+asyncpg://flowforge_app:flowforge_app_dev_only@localhost:5432/flowforge"
+export ADMIN_DATABASE_URL="postgresql+asyncpg://flowforge:flowforge@localhost:5432/flowforge"
+uv run alembic upgrade head             # creates schema + the flowforge_app role
+uv run python -m app.seed               # optional sample data
+uv run uvicorn app.main:app --reload    # http://localhost:8000
+uv run pytest                           # full test suite (RLS, rollback, constraints)
 ```
 
 **Frontend** (needs Node 20+):
@@ -41,7 +63,8 @@ npm run dev                               # http://localhost:5173, proxies /api 
 
 ## Layout
 
-- `backend/` — FastAPI + SQLAlchemy async (engine, API, worker land in later branches)
+- `backend/` — FastAPI + SQLAlchemy async + Alembic (engine, API, worker land in later branches)
 - `web/` — React + TypeScript (Vite) SPA
 - `Prompts/` — per-feature build prompts + shared context
 - `docs/adr/` — architecture decision records
+- `docs/data-model.md`, `docs/query-optimization.md` — data layer documentation
