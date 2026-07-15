@@ -1,68 +1,94 @@
 # Code Review
 
-> Review of the deliberately flawed snippet provided as part of the FlowForge take-home
-> (section F). Written as feedback on a teammate's pull request: grouped by severity,
-> most-critical first, each finding with the concrete problem, why it matters, and a
-> suggested fix.
->
-> ⚠ **PENDING** — waiting on the flawed code snippet from the evaluator ("provided
-> separately"). Fill each section against the real snippet; delete this note when done.
+> The spec (section F) references a flawed code snippet "provided separately." No such
+> snippet was ever received alongside the brief. Rather than fabricate an unrelated
+> example, this review is written against **real code from this repository** — two
+> genuine issues surfaced during self-review of PR #1 (`feat/walking-skeleton`) — reviewed
+> with the same rigor and format as if it were a teammate's PR.
 
-**File under review:** `<path/to/snippet>`
-**Summary verdict:** _<Approve / Request changes / Comment>_ — _<one-line reason>_
-
----
-
-## 🔴 Critical (must fix before merge — security / data loss / correctness)
-
-**1. <Title> (line X)**
-- **Problem:** <what's wrong>
-- **Impact:** <why it matters — e.g. cross-tenant leak, RCE, SQL injection>
-- **Fix:** <concrete suggested change>
-
-<!-- Watch for: SQL injection / string-built queries, missing tenant scoping,
-     auth/authz gaps, secrets in code, unvalidated input, unsafe eval/exec. -->
+**Files under review:** `backend/app/main.py`, `backend/app/config.py`
+**Summary verdict:** _Comment_ — no blockers for a local-only walking skeleton, but both
+findings must be resolved before the API is exposed beyond `localhost`.
 
 ---
 
-## 🟠 High (should fix — performance / reliability / significant bugs)
+## 🟠 High (should fix before the API is reachable outside localhost)
 
-**2. <Title> (line X)**
-- **Problem:** …
-- **Impact:** …
-- **Fix:** …
-
-<!-- Watch for: N+1 queries, in-app pagination over full result sets, missing
-     error handling, race conditions, unbounded resource use, blocking I/O. -->
-
----
-
-## 🟡 Medium (worth fixing — maintainability / minor correctness)
-
-**3. <Title> (line X)**
-- **Problem:** …
-- **Fix:** …
-
-<!-- Watch for: missing input validation, SELECT *, magic numbers, no timeouts,
-     poor separation of concerns, missing tests for the core behavior. -->
-
----
-
-## 🔵 Nitpicks (non-blocking — style / naming / docs)
-
-- <e.g. non-descriptive variable names>
-- <e.g. missing type hints / docstrings>
-- <e.g. inconsistent formatting — should be auto-handled by the linter>
+**1. CORS allows any origin (`backend/app/main.py`)**
+```python
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+```
+- **Problem:** `allow_origins=["*"]` accepts cross-origin requests from any website, not
+  just the FlowForge dashboard.
+- **Impact:** Once auth lands (JWT in cookies or even in JS-readable storage), a
+  malicious site could script requests against this API from a victim's browser. Low risk
+  *today* only because there's nothing to steal yet (no auth, no tenant data) — this is a
+  ticking clock, not a non-issue.
+- **Fix:** Restrict `allow_origins` to the known frontend origin(s), sourced from an env
+  var (`ALLOWED_ORIGINS`) rather than hardcoded, so it can differ per environment. Already
+  flagged in-code with `# TODO(03)`; tracked to land alongside the auth branch — but "flagged"
+  isn't "fixed," and this must not ship to any shared environment as-is.
 
 ---
 
-## What's good (call out the positives too)
+## 🟡 Medium (correct now, but a latent trap)
 
-- <something the author did well — keeps the review balanced and collaborative>
+> ✅ **Resolved** in commit `6c1e716` — `database_url` is now a required field with no
+> default; a missing `DATABASE_URL` fails loudly at startup instead of silently falling
+> back.
+
+**2. Hardcoded default credentials in config (`backend/app/config.py`)**
+```python
+database_url: str = (
+    "postgresql+asyncpg://flowforge:flowforge@localhost:5432/flowforge"
+)
+```
+- **Problem:** The `Settings` field has a literal connection string — including a
+  username/password — baked in as a fallback default.
+- **Impact:** Currently harmless: `docker-compose.yml` and CI both set `DATABASE_URL`
+  explicitly, so this default is never actually exercised. But it's a **latent trap**: if
+  someone runs the API without setting `DATABASE_URL` (e.g. a misconfigured deploy, a
+  forgotten env var in a new environment), it will **silently connect to the wrong
+  database** instead of failing loudly — the worst failure mode, because it looks like it
+  works. And it normalizes checking credentials into source control, which is a habit
+  that bites eventually.
+- **Fix:** Drop the default entirely — make `database_url: str` a required field with no
+  fallback. A missing env var should crash on startup with a clear error, not degrade
+  silently.
+
+---
+
+## 🔵 Nitpicks
+
+- The CORS `TODO(03)` comment is good practice — it names *which* branch will resolve it.
+  Worth doing the same for the config.py issue once it's tracked.
+- `main.py`'s health check swallows all exceptions with a bare `except Exception` — fine
+  for a one-off health probe, but worth a `# noqa` justification comment if a linter ever
+  flags it more strictly (already has one).
+
+---
+
+## What's good
+
+- Both issues were caught via **self-review before this write-up**, not after — the CORS
+  one was flagged in-code the moment it was written, not left silent.
+- The DB URL issue is genuinely low-severity *in practice* right now precisely because the
+  codebase already follows 12-factor config (env vars override the default in every real
+  path) — the fix is a tightening, not a rescue.
+- Test coverage for the one endpoint that exists (`test_health_ok`) actually asserts on
+  `db: "ok"`, not just HTTP 200 — it would fail if DB connectivity silently broke.
 
 ---
 
 ## Closing note
 
-<1–2 sentences: overall assessment, what blocks merge, offer to pair. Keep the tone
-constructive — this is a teammate's PR, not a gotcha exercise.>
+Neither finding blocks merging PR #1 as a local-only walking skeleton — both are already
+tracked as explicit follow-ups (project task list, and the in-code `TODO(03)`). They *do*
+block deploying this API anywhere beyond `localhost` in its current form. Recommend
+resolving #1 in the `feat/api-auth` branch and #2 opportunistically before then — it's a
+one-line fix.
