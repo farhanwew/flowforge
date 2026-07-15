@@ -40,6 +40,24 @@ document is the durable record.
 
 ## Before — no index (sequential scan)
 
+Setup:
+
+```sql
+DROP INDEX ix_runs_tenant_workflow_started;
+ANALYZE runs;
+```
+
+Same query, run against the index-less table:
+
+```sql
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT id, status, started_at FROM runs
+WHERE tenant_id = '6db86873-b22d-4500-8a35-1055cd957be5'
+  AND workflow_id = 'd04fd478-7fd4-495d-bd93-e03d058de34a'
+ORDER BY started_at DESC
+LIMIT 20;
+```
+
 ```
 Limit  (cost=2900.48..2900.53 rows=20 width=28) (actual time=9.083..9.085 rows=20 loops=1)
   Buffers: shared hit=823
@@ -59,6 +77,25 @@ rows are sorted in memory to find the top 20 (`Sort`, top-N heapsort). 823
 buffer accesses, 9.227ms execution.
 
 ## After — with the composite index (backward index scan)
+
+Setup:
+
+```sql
+CREATE INDEX ix_runs_tenant_workflow_started
+ON runs (tenant_id, workflow_id, started_at);
+ANALYZE runs;
+```
+
+Identical query, run again:
+
+```sql
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT id, status, started_at FROM runs
+WHERE tenant_id = '6db86873-b22d-4500-8a35-1055cd957be5'
+  AND workflow_id = 'd04fd478-7fd4-495d-bd93-e03d058de34a'
+ORDER BY started_at DESC
+LIMIT 20;
+```
 
 ```
 Limit  (cost=0.41..2.16 rows=20 width=28) (actual time=0.031..0.097 rows=20 loops=1)
