@@ -1,0 +1,4 @@
+# Shell scripts must stay LF — a CRLF shebang ("#!/bin/sh\r") fails inside
+# Linux containers with "no such file or directory". Windows checkouts
+# otherwise convert these to CRLF by default.
+*.sh text eol=lf
