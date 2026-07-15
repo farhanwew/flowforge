@@ -22,6 +22,8 @@ from app.engine.validator import parse_and_validate
 from app.models import Run, RunStatus, TriggerType, Workflow, WorkflowVersion
 from app.workflows.cursor import InvalidCursorError, decode_cursor, encode_cursor
 from app.workflows.dag_diff import dag_changed
+from app.workflows.enqueue import WorkflowNotTriggerableError, enqueue_run
+from app.workflows.lookups import get_active_workflow_or_404
 from app.workflows.rate_limit import rate_limit
 from app.workflows.schemas import (
     Page,
@@ -32,60 +34,13 @@ from app.workflows.schemas import (
     WorkflowPatch,
     WorkflowVersionOut,
 )
+from app.workflows.serializers import run_out, version_out, workflow_out
 
 router = APIRouter(tags=["workflows"])
 
 
 def _keyset_older_than(order_col, id_col, cursor_value, cursor_id):
     return or_(order_col < cursor_value, and_(order_col == cursor_value, id_col < cursor_id))
-
-
-def _workflow_out(w: Workflow) -> WorkflowOut:
-    return WorkflowOut(
-        id=str(w.id),
-        name=w.name,
-        description=w.description,
-        current_version_id=str(w.current_version_id) if w.current_version_id else None,
-        lock_version=w.lock_version,
-        is_active=w.is_active,
-        created_at=w.created_at,
-        updated_at=w.updated_at,
-    )
-
-
-def _version_out(v: WorkflowVersion) -> WorkflowVersionOut:
-    return WorkflowVersionOut(
-        id=str(v.id),
-        version_number=v.version_number,
-        dag_definition=v.dag_definition,
-        created_by=str(v.created_by),
-        source_version_id=str(v.source_version_id) if v.source_version_id else None,
-        created_at=v.created_at,
-    )
-
-
-def _run_out(r: Run) -> RunOut:
-    return RunOut(
-        id=str(r.id),
-        workflow_id=str(r.workflow_id),
-        workflow_version_id=str(r.workflow_version_id),
-        status=r.status.value,
-        trigger_type=r.trigger_type.value,
-        started_at=r.started_at,
-        finished_at=r.finished_at,
-        error=r.error,
-        created_at=r.created_at,
-    )
-
-
-async def _get_active_workflow_or_404(db: AsyncSession, workflow_id: uuid.UUID) -> Workflow:
-    workflow = await db.get(Workflow, workflow_id)
-    if workflow is None or workflow.deleted_at is not None:
-        # Same 404 whether the row doesn't exist, belongs to another tenant
-        # (invisible under RLS), or was soft-deleted -- never distinguish,
-        # or a cross-tenant probe could learn which ids exist elsewhere.
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="workflow not found")
-    return workflow
 
 
 async def _next_version_number(db: AsyncSession, workflow_id: uuid.UUID) -> int:
@@ -129,7 +84,7 @@ async def create_workflow(
     workflow.current_version_id = version.id
     await db.flush()
     await db.refresh(workflow)
-    return _workflow_out(workflow)
+    return workflow_out(workflow)
 
 
 @router.get("/workflows", response_model=Page[WorkflowOut])
@@ -159,7 +114,7 @@ async def list_workflows(
     has_more = len(rows) > limit
     rows = rows[:limit]
     next_cursor = encode_cursor(rows[-1].created_at, rows[-1].id) if has_more and rows else None
-    return Page(items=[_workflow_out(w) for w in rows], next_cursor=next_cursor)
+    return Page(items=[workflow_out(w) for w in rows], next_cursor=next_cursor)
 
 
 @router.get("/workflows/{workflow_id}", response_model=WorkflowOut)
@@ -168,8 +123,27 @@ async def get_workflow(
     principal: Principal = Depends(require(Permission.WORKFLOW_READ)),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> WorkflowOut:
-    workflow = await _get_active_workflow_or_404(db, workflow_id)
-    return _workflow_out(workflow)
+    workflow = await get_active_workflow_or_404(db, workflow_id)
+    return workflow_out(workflow)
+
+
+@router.post(
+    "/workflows/{workflow_id}/runs", response_model=RunOut, status_code=status.HTTP_201_CREATED
+)
+async def trigger_run(
+    workflow_id: uuid.UUID,
+    principal: Principal = Depends(require(Permission.RUN_TRIGGER)),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> RunOut:
+    """Manual trigger -- the same `enqueue_run` the cron scheduler and
+    webhook endpoint call (Prompts/05-triggers.md: don't fork the enqueue
+    path)."""
+    workflow = await get_active_workflow_or_404(db, workflow_id)
+    try:
+        run = await enqueue_run(db, workflow, TriggerType.MANUAL)
+    except WorkflowNotTriggerableError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return run_out(run)
 
 
 @router.patch("/workflows/{workflow_id}", response_model=WorkflowOut)
@@ -179,7 +153,7 @@ async def patch_workflow(
     principal: Principal = Depends(require(Permission.WORKFLOW_WRITE)),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> WorkflowOut:
-    workflow = await _get_active_workflow_or_404(db, workflow_id)
+    workflow = await get_active_workflow_or_404(db, workflow_id)
 
     # Explicit check against the client's last-seen version FIRST, before any
     # field is touched -- this is what actually enforces "your PATCH was
@@ -233,7 +207,7 @@ async def patch_workflow(
         ) from exc
 
     await db.refresh(workflow)
-    return _workflow_out(workflow)
+    return workflow_out(workflow)
 
 
 @router.delete("/workflows/{workflow_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -242,7 +216,7 @@ async def delete_workflow(
     principal: Principal = Depends(require(Permission.WORKFLOW_DELETE)),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> None:
-    workflow = await _get_active_workflow_or_404(db, workflow_id)
+    workflow = await get_active_workflow_or_404(db, workflow_id)
     workflow.deleted_at = datetime.now(UTC)
     await db.flush()
 
@@ -255,7 +229,7 @@ async def list_versions(
     principal: Principal = Depends(require(Permission.WORKFLOW_READ)),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> Page[WorkflowVersionOut]:
-    await _get_active_workflow_or_404(db, workflow_id)
+    await get_active_workflow_or_404(db, workflow_id)
     stmt = select(WorkflowVersion).where(WorkflowVersion.workflow_id == workflow_id)
     if cursor:
         try:
@@ -270,7 +244,7 @@ async def list_versions(
     has_more = len(rows) > limit
     rows = rows[:limit]
     next_cursor = str(rows[-1].version_number) if has_more and rows else None
-    return Page(items=[_version_out(v) for v in rows], next_cursor=next_cursor)
+    return Page(items=[version_out(v) for v in rows], next_cursor=next_cursor)
 
 
 @router.post("/workflows/{workflow_id}/rollback", response_model=WorkflowOut)
@@ -280,7 +254,7 @@ async def rollback_workflow(
     principal: Principal = Depends(require(Permission.WORKFLOW_WRITE)),
     db: AsyncSession = Depends(get_tenant_db),
 ) -> WorkflowOut:
-    workflow = await _get_active_workflow_or_404(db, workflow_id)
+    workflow = await get_active_workflow_or_404(db, workflow_id)
 
     target = await db.scalar(
         select(WorkflowVersion).where(
@@ -311,7 +285,7 @@ async def rollback_workflow(
         ) from exc
 
     await db.refresh(workflow)
-    return _workflow_out(workflow)
+    return workflow_out(workflow)
 
 
 @router.get("/workflows/{workflow_id}/runs", response_model=Page[RunOut])
@@ -327,7 +301,7 @@ async def list_runs(
     db: AsyncSession = Depends(get_tenant_db),
     _rl: None = Depends(rate_limit),
 ) -> Page[RunOut]:
-    await _get_active_workflow_or_404(db, workflow_id)
+    await get_active_workflow_or_404(db, workflow_id)
     stmt = select(Run).where(Run.workflow_id == workflow_id)
     if status_filter is not None:
         stmt = stmt.where(Run.status == status_filter)
@@ -350,4 +324,4 @@ async def list_runs(
     has_more = len(rows) > limit
     rows = rows[:limit]
     next_cursor = encode_cursor(rows[-1].created_at, rows[-1].id) if has_more and rows else None
-    return Page(items=[_run_out(r) for r in rows], next_cursor=next_cursor)
+    return Page(items=[run_out(r) for r in rows], next_cursor=next_cursor)

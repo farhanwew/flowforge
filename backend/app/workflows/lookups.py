@@ -1,0 +1,20 @@
+"""Shared lookup helper -- used by the workflow router and the schedules
+router (app/triggers/schedules_router.py), which needs to confirm a
+workflow exists/is active before managing its schedules."""
+
+import uuid
+
+from fastapi import HTTPException, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import Workflow
+
+
+async def get_active_workflow_or_404(db: AsyncSession, workflow_id: uuid.UUID) -> Workflow:
+    workflow = await db.get(Workflow, workflow_id)
+    if workflow is None or workflow.deleted_at is not None:
+        # Same 404 whether the row doesn't exist, belongs to another tenant
+        # (invisible under RLS), or was soft-deleted -- never distinguish,
+        # or a cross-tenant probe could learn which ids exist elsewhere.
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="workflow not found")
+    return workflow
