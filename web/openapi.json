@@ -1423,6 +1423,52 @@
         }
       }
     },
+    "/api/ai/generate-dag": {
+      "post": {
+        "tags": [
+          "ai"
+        ],
+        "summary": "Generate Dag",
+        "operationId": "generate_dag_api_ai_generate_dag_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerateDagRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerateDagResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/health": {
       "get": {
         "summary": "Health",
@@ -1482,6 +1528,35 @@
           "message"
         ],
         "title": "ExecutionLogOut"
+      },
+      "GenerateDagRequest": {
+        "properties": {
+          "description": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Description"
+          }
+        },
+        "type": "object",
+        "required": [
+          "description"
+        ],
+        "title": "GenerateDagRequest"
+      },
+      "GenerateDagResponse": {
+        "properties": {
+          "dag_definition": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Dag Definition"
+          }
+        },
+        "type": "object",
+        "required": [
+          "dag_definition"
+        ],
+        "title": "GenerateDagResponse"
       },
       "HTTPValidationError": {
         "properties": {

@@ -2,6 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
+from app.ai.router import router as ai_router
 from app.auth.router import router as auth_router
 from app.config import settings
 from app.db import engine
@@ -29,6 +30,7 @@ app.include_router(workflows_router, prefix="/api")
 app.include_router(runs_router, prefix="/api")
 app.include_router(schedules_router, prefix="/api")
 app.include_router(webhooks_router, prefix="/api")
+app.include_router(ai_router, prefix="/api")
 
 
 @app.get("/api/health")
