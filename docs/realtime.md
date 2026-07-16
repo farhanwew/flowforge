@@ -243,7 +243,11 @@ immediately rather than a blank canvas (edge case 1, client-side).
 
 `tsc -b`, `vite build`, and the vitest suite (`run-events.test.ts`) all
 pass, which proves the code compiles and the SSE reducer's logic is correct
-in isolation.
+in isolation. **Correction (branch 07):** the web CI job originally only
+ran `typecheck` + `build` -- `npm run test` (vitest) was never actually
+wired into `.github/workflows/ci.yml`, so this branch's "vitest passes" was
+true locally but not enforced by CI at the time it was written. Fixed in
+branch 07; see `docs/ai-feature.md`.
 
 A local Docker Desktop issue (engine process wedged after a disk-space
 exhaustion incident, requiring a manual process-level fix) blocked bringing

@@ -1,7 +1,12 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
 import { queryKeys } from "@/lib/query-keys";
+import type { paths } from "@/api/schema";
+
+type WorkflowCreateBody = NonNullable<
+  paths["/api/workflows"]["post"]["requestBody"]
+>["content"]["application/json"];
 
 export function useWorkflows(params: { name?: string; cursor?: string; limit?: number } = {}) {
   return useQuery({
@@ -25,6 +30,20 @@ export function useWorkflow(workflowId: string | null) {
       return data;
     },
     enabled: workflowId !== null,
+  });
+}
+
+export function useCreateWorkflow() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: WorkflowCreateBody) => {
+      const { data, error } = await api.POST("/api/workflows", { body });
+      if (error) throw error;
+      return data;
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.workflows() });
+    },
   });
 }
 

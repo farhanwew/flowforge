@@ -28,6 +28,11 @@ services:
       ADMIN_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-flowforge}:${POSTGRES_PASSWORD:-flowforge}@db:5432/${POSTGRES_DB:-flowforge}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-only-change-me-in-any-real-deployment-32bytes-min}
       CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-http://localhost:5173}
+      # NL -> DAG builder (branch feat/ai-feature). Unset is fine -- the
+      # AI endpoint just returns 502 on use; nothing else depends on it.
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_BASE_URL: ${AI_BASE_URL:-https://openrouter.ai/api/v1}
+      AI_MODEL: ${AI_MODEL:-anthropic/claude-sonnet-4.5}
     ports:
       - "8000:8000"
     depends_on:

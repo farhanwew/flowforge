@@ -9,6 +9,7 @@ import { HealthPanelPage } from "@/routes/HealthPanelPage";
 import { LiveRunPage } from "@/routes/LiveRunPage";
 import { LoginPage } from "@/routes/LoginPage";
 import { RunHistoryPage } from "@/routes/RunHistoryPage";
+import { WorkflowBuilderPage } from "@/routes/WorkflowBuilderPage";
 import { WorkflowDetailPage } from "@/routes/WorkflowDetailPage";
 import { WorkflowListPage } from "@/routes/WorkflowListPage";
 
@@ -38,6 +39,7 @@ export function App() {
               }
             >
               <Route path="/" element={<WorkflowListPage />} />
+              <Route path="/workflows/new" element={<WorkflowBuilderPage />} />
               <Route path="/workflows/:workflowId" element={<WorkflowDetailPage />} />
               <Route path="/runs/:runId" element={<LiveRunPage />} />
               <Route path="/history" element={<RunHistoryPage />} />

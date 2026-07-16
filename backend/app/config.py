@@ -44,5 +44,19 @@ class Settings(BaseSettings):
     rate_limit_capacity: int = 20
     rate_limit_refill_per_second: float = 0.5
 
+    # NL -> DAG builder (branch 07). Called via the OpenAI SDK pointed at an
+    # OpenAI-compatible gateway (OpenRouter by default) rather than a
+    # provider-native SDK -- lets the underlying model (still Anthropic
+    # Claude, per ADR 0003) be swapped via config without a code change.
+    # Optional with no default, not required: CI never touches the real
+    # provider (tests override the FastAPI dependency with a mock), so the
+    # app must still start without this set. Only the real
+    # OpenAICompatibleDagProvider path needs it, and that's instantiated
+    # lazily per-request, not at import time.
+    ai_api_key: str | None = None
+    ai_base_url: str = "https://openrouter.ai/api/v1"
+    ai_model: str = "anthropic/claude-sonnet-4.5"
+    ai_max_repair_attempts: int = 2
+
 
 settings = Settings()

@@ -1,22 +1,15 @@
 import { Background, Controls, ReactFlow, useEdgesState, useNodesState } from "@xyflow/react";
-import type { Edge, Node } from "@xyflow/react";
-import dagre from "dagre";
+import type { Node } from "@xyflow/react";
 import { useEffect, useMemo } from "react";
 
+import { layoutDag } from "@/lib/dag-layout";
+import type { DagDefinition } from "@/lib/dag-layout";
 import { stepStatusStyle } from "@/lib/status";
 import type { StepState } from "@/lib/run-events";
 
 import "@xyflow/react/dist/style.css";
 
-export interface DagStep {
-  id: string;
-  type: string;
-  depends_on?: string[];
-}
-
-export interface DagDefinition {
-  steps: DagStep[];
-}
+export type { DagDefinition, DagStep } from "@/lib/dag-layout";
 
 interface DagCanvasProps {
   dagDefinition: DagDefinition;
@@ -30,42 +23,9 @@ interface DagCanvasProps {
   stepStates?: Record<string, StepState>;
 }
 
-const NODE_WIDTH = 180;
-const NODE_HEIGHT = 56;
-
-function layout(steps: DagStep[]): { nodes: Node[]; edges: Edge[] } {
-  const g = new dagre.graphlib.Graph();
-  g.setDefaultEdgeLabel(() => ({}));
-  g.setGraph({ rankdir: "LR", nodesep: 40, ranksep: 80 });
-
-  for (const step of steps) {
-    g.setNode(step.id, { width: NODE_WIDTH, height: NODE_HEIGHT });
-  }
-  const edges: Edge[] = [];
-  for (const step of steps) {
-    for (const depId of step.depends_on ?? []) {
-      g.setEdge(depId, step.id);
-      edges.push({ id: `${depId}->${step.id}`, source: depId, target: step.id });
-    }
-  }
-  dagre.layout(g);
-
-  const nodes: Node[] = steps.map((step) => {
-    const pos = g.node(step.id);
-    return {
-      id: step.id,
-      data: { label: step.id, stepType: step.type },
-      position: { x: pos.x - NODE_WIDTH / 2, y: pos.y - NODE_HEIGHT / 2 },
-      style: { width: NODE_WIDTH },
-    };
-  });
-
-  return { nodes, edges };
-}
-
 export function DagCanvas({ dagDefinition, stepStates }: DagCanvasProps) {
   const { nodes: baseNodes, edges: baseEdges } = useMemo(
-    () => layout(dagDefinition.steps ?? []),
+    () => layoutDag(dagDefinition.steps ?? []),
     [dagDefinition],
   );
 

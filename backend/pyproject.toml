@@ -16,6 +16,7 @@ dependencies = [
     "passlib[argon2]>=1.7",
     "croniter>=6.2.4",
     "tzdata>=2026.3",
+    "openai>=1.55",
 ]
 
 [dependency-groups]

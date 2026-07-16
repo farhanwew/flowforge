@@ -29,3 +29,15 @@ which is validated against the existing engine schema before it can be saved.
 - The AI endpoint reuses the branch 02 DAG schema/validator verbatim — no divergent schema.
 - LLM output is treated as **data, never code**: validated then rendered, never executed.
 - CI mocks the provider (deterministic, no cost, no live-API flakiness).
+
+## Addendum: calling convention (mid-session revision)
+
+The model choice above is unchanged — still Anthropic Claude. What changed is the
+**transport**: instead of Anthropic's native SDK/tool-use format, the endpoint calls via the
+`openai` Python SDK pointed at an OpenAI-compatible gateway (OpenRouter,
+`https://openrouter.ai/api/v1`, model `anthropic/claude-sonnet-4.5` by default). Function
+calling (`tools=[{"type": "function", ...}]`) plays the same role structured tool-use did —
+the model still returns schema-shaped JSON, not prose, still gated by the same branch-02
+validator. This buys provider flexibility (swap the underlying model via config, not code)
+at the cost of Anthropic-native features neither branch uses anyway (prompt caching,
+extended thinking). See `app/ai/provider.py`.
