@@ -1,0 +1,353 @@
+"""Full CRUD for workflows: immutable copy-forward versioning, cursor
+pagination, optimistic concurrency, and per-tenant+user rate limiting on the
+list endpoints. Every handler runs under `get_tenant_db`
+(`tenant_scoped_session`) -- unlike branch 03's login/refresh, there's no
+bootstrap problem here: auth already ran, so `tenant_id` is always known.
+A row belonging to another tenant is simply invisible under RLS, so a
+cross-tenant lookup falls through the normal 404 path -- never a 403, so
+existence is never leaked."""
+
+import uuid
+from datetime import UTC, datetime
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.exc import StaleDataError
+
+from app.auth.dependencies import Principal, get_tenant_db, require
+from app.auth.permissions import Permission
+from app.engine.exceptions import DAGValidationError
+from app.engine.validator import parse_and_validate
+from app.models import Run, RunStatus, TriggerType, Workflow, WorkflowVersion
+from app.workflows.cursor import InvalidCursorError, decode_cursor, encode_cursor
+from app.workflows.dag_diff import dag_changed
+from app.workflows.rate_limit import rate_limit
+from app.workflows.schemas import (
+    Page,
+    RollbackRequest,
+    RunOut,
+    WorkflowCreate,
+    WorkflowOut,
+    WorkflowPatch,
+    WorkflowVersionOut,
+)
+
+router = APIRouter(tags=["workflows"])
+
+
+def _keyset_older_than(order_col, id_col, cursor_value, cursor_id):
+    return or_(order_col < cursor_value, and_(order_col == cursor_value, id_col < cursor_id))
+
+
+def _workflow_out(w: Workflow) -> WorkflowOut:
+    return WorkflowOut(
+        id=str(w.id),
+        name=w.name,
+        description=w.description,
+        current_version_id=str(w.current_version_id) if w.current_version_id else None,
+        lock_version=w.lock_version,
+        is_active=w.is_active,
+        created_at=w.created_at,
+        updated_at=w.updated_at,
+    )
+
+
+def _version_out(v: WorkflowVersion) -> WorkflowVersionOut:
+    return WorkflowVersionOut(
+        id=str(v.id),
+        version_number=v.version_number,
+        dag_definition=v.dag_definition,
+        created_by=str(v.created_by),
+        source_version_id=str(v.source_version_id) if v.source_version_id else None,
+        created_at=v.created_at,
+    )
+
+
+def _run_out(r: Run) -> RunOut:
+    return RunOut(
+        id=str(r.id),
+        workflow_id=str(r.workflow_id),
+        workflow_version_id=str(r.workflow_version_id),
+        status=r.status.value,
+        trigger_type=r.trigger_type.value,
+        started_at=r.started_at,
+        finished_at=r.finished_at,
+        error=r.error,
+        created_at=r.created_at,
+    )
+
+
+async def _get_active_workflow_or_404(db: AsyncSession, workflow_id: uuid.UUID) -> Workflow:
+    workflow = await db.get(Workflow, workflow_id)
+    if workflow is None or workflow.deleted_at is not None:
+        # Same 404 whether the row doesn't exist, belongs to another tenant
+        # (invisible under RLS), or was soft-deleted -- never distinguish,
+        # or a cross-tenant probe could learn which ids exist elsewhere.
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="workflow not found")
+    return workflow
+
+
+async def _next_version_number(db: AsyncSession, workflow_id: uuid.UUID) -> int:
+    current_max = await db.scalar(
+        select(func.max(WorkflowVersion.version_number)).where(
+            WorkflowVersion.workflow_id == workflow_id
+        )
+    )
+    return (current_max or 0) + 1
+
+
+@router.post("/workflows", response_model=WorkflowOut, status_code=status.HTTP_201_CREATED)
+async def create_workflow(
+    body: WorkflowCreate,
+    principal: Principal = Depends(require(Permission.WORKFLOW_WRITE)),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> WorkflowOut:
+    try:
+        parse_and_validate(body.dag_definition)
+    except DAGValidationError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+
+    workflow = Workflow(
+        tenant_id=principal.tenant_id,
+        name=body.name,
+        description=body.description,
+        created_by=principal.user_id,
+    )
+    db.add(workflow)
+    await db.flush()
+
+    version = WorkflowVersion(
+        tenant_id=principal.tenant_id,
+        workflow_id=workflow.id,
+        version_number=1,
+        dag_definition=body.dag_definition,
+        created_by=principal.user_id,
+    )
+    db.add(version)
+    await db.flush()
+    workflow.current_version_id = version.id
+    await db.flush()
+    await db.refresh(workflow)
+    return _workflow_out(workflow)
+
+
+@router.get("/workflows", response_model=Page[WorkflowOut])
+async def list_workflows(
+    name: str | None = Query(default=None, max_length=200),
+    cursor: str | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    principal: Principal = Depends(require(Permission.WORKFLOW_READ)),
+    db: AsyncSession = Depends(get_tenant_db),
+    _rl: None = Depends(rate_limit),
+) -> Page[WorkflowOut]:
+    stmt = select(Workflow).where(Workflow.deleted_at.is_(None))
+    if name:
+        # Column whitelist: `name` is the only filterable field, applied via
+        # the ORM column (never a raw field name reaching SQL).
+        stmt = stmt.where(Workflow.name.ilike(f"%{name}%"))
+    if cursor:
+        try:
+            cursor_created_at, cursor_id = decode_cursor(cursor)
+        except InvalidCursorError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="invalid cursor") from exc
+        stmt = stmt.where(
+            _keyset_older_than(Workflow.created_at, Workflow.id, cursor_created_at, cursor_id)
+        )
+    stmt = stmt.order_by(Workflow.created_at.desc(), Workflow.id.desc()).limit(limit + 1)
+    rows = list((await db.execute(stmt)).scalars().all())
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    next_cursor = encode_cursor(rows[-1].created_at, rows[-1].id) if has_more and rows else None
+    return Page(items=[_workflow_out(w) for w in rows], next_cursor=next_cursor)
+
+
+@router.get("/workflows/{workflow_id}", response_model=WorkflowOut)
+async def get_workflow(
+    workflow_id: uuid.UUID,
+    principal: Principal = Depends(require(Permission.WORKFLOW_READ)),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> WorkflowOut:
+    workflow = await _get_active_workflow_or_404(db, workflow_id)
+    return _workflow_out(workflow)
+
+
+@router.patch("/workflows/{workflow_id}", response_model=WorkflowOut)
+async def patch_workflow(
+    workflow_id: uuid.UUID,
+    body: WorkflowPatch,
+    principal: Principal = Depends(require(Permission.WORKFLOW_WRITE)),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> WorkflowOut:
+    workflow = await _get_active_workflow_or_404(db, workflow_id)
+
+    # Explicit check against the client's last-seen version FIRST, before any
+    # field is touched -- this is what actually enforces "your PATCH was
+    # based on what you last saw", across separate HTTP requests. The
+    # version_id_col mapper arg (below, at flush) is a second, narrower
+    # guard against a true same-instant race that this check can't see.
+    if workflow.lock_version != body.expected_lock_version:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail=(
+                f"stale lock_version: workflow is at {workflow.lock_version}, "
+                f"request expected {body.expected_lock_version}"
+            ),
+        )
+
+    if body.name is not None:
+        workflow.name = body.name
+    if body.description is not None:
+        workflow.description = body.description
+
+    if body.dag_definition is not None:
+        try:
+            parse_and_validate(body.dag_definition)
+        except DAGValidationError as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+
+        current_version = (
+            await db.get(WorkflowVersion, workflow.current_version_id)
+            if workflow.current_version_id
+            else None
+        )
+        if current_version is None or dag_changed(
+            current_version.dag_definition, body.dag_definition
+        ):
+            new_version = WorkflowVersion(
+                tenant_id=principal.tenant_id,
+                workflow_id=workflow.id,
+                version_number=await _next_version_number(db, workflow.id),
+                dag_definition=body.dag_definition,
+                created_by=principal.user_id,
+            )
+            db.add(new_version)
+            await db.flush()
+            workflow.current_version_id = new_version.id
+
+    try:
+        await db.flush()
+    except StaleDataError as exc:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, detail="concurrent modification detected"
+        ) from exc
+
+    await db.refresh(workflow)
+    return _workflow_out(workflow)
+
+
+@router.delete("/workflows/{workflow_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_workflow(
+    workflow_id: uuid.UUID,
+    principal: Principal = Depends(require(Permission.WORKFLOW_DELETE)),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> None:
+    workflow = await _get_active_workflow_or_404(db, workflow_id)
+    workflow.deleted_at = datetime.now(UTC)
+    await db.flush()
+
+
+@router.get("/workflows/{workflow_id}/versions", response_model=Page[WorkflowVersionOut])
+async def list_versions(
+    workflow_id: uuid.UUID,
+    cursor: str | None = Query(default=None, description="last-seen version_number"),
+    limit: int = Query(default=20, ge=1, le=100),
+    principal: Principal = Depends(require(Permission.WORKFLOW_READ)),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> Page[WorkflowVersionOut]:
+    await _get_active_workflow_or_404(db, workflow_id)
+    stmt = select(WorkflowVersion).where(WorkflowVersion.workflow_id == workflow_id)
+    if cursor:
+        try:
+            cursor_version = int(cursor)
+        except ValueError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="invalid cursor") from exc
+        stmt = stmt.where(WorkflowVersion.version_number < cursor_version)
+    # version_number is unique-per-workflow and monotonic -- a sufficient
+    # keyset key on its own, no tiebreaker needed (unlike created_at above).
+    stmt = stmt.order_by(WorkflowVersion.version_number.desc()).limit(limit + 1)
+    rows = list((await db.execute(stmt)).scalars().all())
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    next_cursor = str(rows[-1].version_number) if has_more and rows else None
+    return Page(items=[_version_out(v) for v in rows], next_cursor=next_cursor)
+
+
+@router.post("/workflows/{workflow_id}/rollback", response_model=WorkflowOut)
+async def rollback_workflow(
+    workflow_id: uuid.UUID,
+    body: RollbackRequest,
+    principal: Principal = Depends(require(Permission.WORKFLOW_WRITE)),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> WorkflowOut:
+    workflow = await _get_active_workflow_or_404(db, workflow_id)
+
+    target = await db.scalar(
+        select(WorkflowVersion).where(
+            WorkflowVersion.workflow_id == workflow_id,
+            WorkflowVersion.version_number == body.target_version,
+        )
+    )
+    if target is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="target version not found")
+
+    new_version = WorkflowVersion(
+        tenant_id=principal.tenant_id,
+        workflow_id=workflow.id,
+        version_number=await _next_version_number(db, workflow.id),
+        dag_definition=target.dag_definition,
+        created_by=principal.user_id,
+        source_version_id=target.id,
+    )
+    db.add(new_version)
+    await db.flush()
+    workflow.current_version_id = new_version.id
+
+    try:
+        await db.flush()
+    except StaleDataError as exc:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, detail="concurrent modification detected"
+        ) from exc
+
+    await db.refresh(workflow)
+    return _workflow_out(workflow)
+
+
+@router.get("/workflows/{workflow_id}/runs", response_model=Page[RunOut])
+async def list_runs(
+    workflow_id: uuid.UUID,
+    status_filter: RunStatus | None = Query(default=None, alias="status"),
+    trigger_type: TriggerType | None = Query(default=None),
+    since: datetime | None = Query(default=None),
+    until: datetime | None = Query(default=None),
+    cursor: str | None = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    principal: Principal = Depends(require(Permission.WORKFLOW_READ)),
+    db: AsyncSession = Depends(get_tenant_db),
+    _rl: None = Depends(rate_limit),
+) -> Page[RunOut]:
+    await _get_active_workflow_or_404(db, workflow_id)
+    stmt = select(Run).where(Run.workflow_id == workflow_id)
+    if status_filter is not None:
+        stmt = stmt.where(Run.status == status_filter)
+    if trigger_type is not None:
+        stmt = stmt.where(Run.trigger_type == trigger_type)
+    if since is not None:
+        stmt = stmt.where(Run.created_at >= since)
+    if until is not None:
+        stmt = stmt.where(Run.created_at <= until)
+    if cursor:
+        try:
+            cursor_created_at, cursor_id = decode_cursor(cursor)
+        except InvalidCursorError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="invalid cursor") from exc
+        stmt = stmt.where(
+            _keyset_older_than(Run.created_at, Run.id, cursor_created_at, cursor_id)
+        )
+    stmt = stmt.order_by(Run.created_at.desc(), Run.id.desc()).limit(limit + 1)
+    rows = list((await db.execute(stmt)).scalars().all())
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    next_cursor = encode_cursor(rows[-1].created_at, rows[-1].id) if has_more and rows else None
+    return Page(items=[_run_out(r) for r in rows], next_cursor=next_cursor)

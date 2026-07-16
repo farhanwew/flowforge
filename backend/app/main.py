@@ -5,6 +5,7 @@ from sqlalchemy import text
 from app.auth.router import router as auth_router
 from app.config import settings
 from app.db import engine
+from app.workflows.router import router as workflows_router
 
 app = FastAPI(title="FlowForge API", version=settings.app_version)
 
@@ -21,6 +22,7 @@ app.add_middleware(
 )
 
 app.include_router(auth_router, prefix="/api")
+app.include_router(workflows_router, prefix="/api")
 
 
 @app.get("/api/health")

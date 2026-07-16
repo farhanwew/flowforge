@@ -9,6 +9,8 @@ feat/workflow-crud; here we prove the data model supports it correctly and
 that immutability isn't accidentally violable at the constraint level.
 """
 
+import uuid
+
 import pytest
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,7 +20,10 @@ from app.models.tenant import Tenant
 
 
 async def _make_workflow_with_v1(session: AsyncSession) -> tuple[Workflow, WorkflowVersion]:
-    tenant = Tenant(name="Rollback Test Co", slug=f"rb-{id(session)}")
+    # uuid4, not id(session): CPython recycles object ids after garbage
+    # collection, so two different test invocations can end up with the
+    # same id(session) and collide on the tenant slug's unique constraint.
+    tenant = Tenant(name="Rollback Test Co", slug=f"rb-{uuid.uuid4().hex[:12]}")
     session.add(tenant)
     await session.flush()
 

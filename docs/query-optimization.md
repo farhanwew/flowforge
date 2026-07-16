@@ -124,3 +124,48 @@ At 50k rows this is already a meaningful difference for a hot, frequently-hit
 query; the gap widens as run history grows — the sequential scan's cost scales
 linearly with table size, while the index scan's cost stays close to constant
 for a fixed page size.
+
+## Addendum (branch 04) — keyset cursor pagination changes the sort key
+
+`GET /workflows/{id}/runs` (`Prompts/04-workflow-crud.md`) paginates this same
+hot query, but with an important correction: **`started_at` is nullable and
+non-unique** (pending runs have no `started_at`; two runs can share a
+timestamp), so a keyset cursor built on it alone can silently skip or
+duplicate rows across pages. The cursor instead orders by
+**`(created_at DESC, id DESC)`** — `created_at` is `NOT NULL` and monotonic,
+`id` is the unique tiebreaker. This needs its own index (migration 0005):
+
+```sql
+CREATE INDEX ix_runs_tenant_workflow_created
+ON runs (tenant_id, workflow_id, created_at, id);
+```
+
+The keyset predicate for "older than the last row on the previous page":
+
+```sql
+SELECT * FROM runs
+WHERE tenant_id = :tenant_id AND workflow_id = :workflow_id
+  AND (created_at < :cursor_created_at
+       OR (created_at = :cursor_created_at AND id < :cursor_id))
+ORDER BY created_at DESC, id DESC
+LIMIT :limit + 1;
+```
+
+Verified with `EXPLAIN (ANALYZE, BUFFERS)` against ~20,000 synthetic rows for
+one workflow (seeded via `generate_series`, truncated afterward):
+
+```
+Limit  (cost=0.41..2.96 rows=21 width=144) (actual time=0.020..0.026 rows=21 loops=1)
+  Buffers: shared hit=6
+  ->  Index Scan Backward using ix_runs_tenant_workflow_created on runs  (cost=0.41..2423.36 rows=19994 width=144) (actual time=0.019..0.024 rows=21 loops=1)
+        Index Cond: ((tenant_id = '...'::uuid) AND (workflow_id = '...'::uuid))
+        Buffers: shared hit=6
+Planning Time: 1.229 ms
+Execution Time: 0.084 ms
+```
+
+6 buffer hits, 0.084ms — the composite `(tenant_id, workflow_id, created_at,
+id)` index is walked backward directly in cursor order, same shape as the
+`started_at` index above, just on the corrected sort key. `GET /workflows`
+rides an analogous `ix_workflows_tenant_created (tenant_id, created_at, id)`
+index for the same reason.

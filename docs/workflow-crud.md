@@ -1,0 +1,100 @@
+# Workflow CRUD, Versioning, Pagination & Rate Limiting
+
+Full CRUD for workflows with immutable copy-forward versioning, cursor
+pagination, optimistic concurrency, and per-tenant+user rate limiting. See
+[`Prompts/04-workflow-crud.md`](../Prompts/04-workflow-crud.md) for the full
+design rationale and the edge cases this was built against.
+
+## Why the pagination cursor is `(created_at, id)`, not `started_at`
+
+`runs.started_at` is nullable (a pending run hasn't started) and non-unique
+(two runs can share a timestamp). A keyset cursor built on it alone can
+silently skip or duplicate rows across pages — exactly the failure this
+design has to avoid under live inserts. `created_at` is `NOT NULL` and
+monotonic; `id` is the unique tiebreaker for same-timestamp rows. See
+[`docs/query-optimization.md`](./query-optimization.md) for the `EXPLAIN`
+proof that this rides a purpose-built index
+(`ix_runs_tenant_workflow_created`), not a sequential scan.
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant API as GET /workflows/{id}/runs
+    participant DB as Postgres
+
+    Client->>API: limit=20 (no cursor — first page)
+    API->>DB: ORDER BY created_at DESC, id DESC LIMIT 21
+    DB-->>API: 21 rows
+    API-->>Client: items[0:20], next_cursor = encode(items[19])
+
+    note over DB: a new run is inserted here — newer than everything already paged
+
+    Client->>API: limit=20, cursor=<opaque>
+    API->>API: decode_cursor -> (created_at, id)
+    API->>DB: WHERE (created_at, id) < cursor ORDER BY ... LIMIT 21
+    DB-->>API: rows strictly older than the cursor
+    API-->>Client: page 2 — no overlap with page 1, new run excluded
+```
+
+## Optimistic concurrency (`PATCH /workflows/{id}`)
+
+`workflows.lock_version` is a dedicated counter — not the same thing as
+`workflow_versions.version_number`, which is the *DAG content* version.
+
+1. Client `GET`s a workflow, gets back `lock_version: N`.
+2. Client `PATCH`es with `expected_lock_version: N`.
+3. The handler checks `N` against the freshly-loaded row **before touching
+   any field** — a mismatch means the client's edit is based on stale data,
+   and the request 409s without applying anything.
+4. SQLAlchemy's `version_id_col` mechanism additionally guards the `UPDATE`
+   itself (`WHERE lock_version = N`) and bumps it on success — a second,
+   narrower layer that catches a true same-instant race the explicit check
+   can't see (`StaleDataError` -> 409).
+
+```mermaid
+sequenceDiagram
+    participant EditorA as Editor A
+    participant EditorB as Editor B
+    participant API
+    participant DB
+
+    EditorA->>API: GET /workflows/{id}
+    API-->>EditorA: lock_version=1
+    EditorB->>API: GET /workflows/{id}
+    API-->>EditorB: lock_version=1
+
+    EditorA->>API: PATCH {expected_lock_version: 1, name: "A's edit"}
+    API->>DB: check + UPDATE ... SET lock_version=2 WHERE lock_version=1
+    DB-->>API: 1 row updated
+    API-->>EditorA: 200, lock_version=2
+
+    EditorB->>API: PATCH {expected_lock_version: 1, name: "B's edit"}
+    API->>API: workflow.lock_version (2) != expected (1)
+    API-->>EditorB: 409 Conflict
+```
+
+## Versioning is copy-forward, never in-place
+
+A DAG-changing `PATCH` or a rollback always **inserts a new
+`workflow_versions` row** and repoints `workflows.current_version_id` —
+existing versions are never mutated. DAG-change detection canonicalizes
+(sorted-key JSON hash) before comparing, so a client re-submitting the same
+DAG with keys in a different order doesn't mint a spurious version.
+
+## Rate limiting
+
+Token bucket keyed per `(tenant_id, user_id)`, implemented as a FastAPI
+dependency **downstream of `get_current_principal`** — it needs the verified
+principal to key the bucket, so it can't run as pre-auth ASGI middleware.
+In-memory, single-process MVP (`# TODO: shared store (Redis) once the API
+runs as more than one replica`). Applied to the three list endpoints
+(`GET /workflows`, `GET .../versions`, `GET .../runs`), returns `429` with a
+`Retry-After` header once the bucket is empty.
+
+## Cross-tenant access returns 404, never 403
+
+Every read goes through `get_tenant_db` (`tenant_scoped_session`) — a
+workflow id from another tenant is simply invisible under RLS, so the
+handler's normal "not found" path fires. A 403 would leak that the row
+exists somewhere else; 404 doesn't distinguish "never existed" from
+"exists, but not yours."

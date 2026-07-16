@@ -1,5 +1,7 @@
 """Model-level constraint tests — the unique constraints the schema promises."""
 
+import uuid
+
 import pytest
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,7 +22,7 @@ from app.models.tenant import Tenant
 
 
 async def test_unique_tenant_email(admin_session: AsyncSession):
-    tenant = Tenant(name="Uniq Co", slug=f"uniq-{id(admin_session)}")
+    tenant = Tenant(name="Uniq Co", slug=f"uniq-{uuid.uuid4().hex[:12]}")
     admin_session.add(tenant)
     await admin_session.flush()
 
@@ -38,7 +40,7 @@ async def test_unique_tenant_email(admin_session: AsyncSession):
 
 
 async def test_unique_workflow_version_number(admin_session: AsyncSession):
-    tenant = Tenant(name="Ver Co", slug=f"ver-{id(admin_session)}")
+    tenant = Tenant(name="Ver Co", slug=f"ver-{uuid.uuid4().hex[:12]}")
     admin_session.add(tenant)
     await admin_session.flush()
     user = User(tenant_id=tenant.id, email="v@x.test", password_hash="x", role=Role.ADMIN)
@@ -73,7 +75,7 @@ async def test_unique_workflow_version_number(admin_session: AsyncSession):
 
 
 async def test_unique_run_step_key(admin_session: AsyncSession):
-    tenant = Tenant(name="Step Co", slug=f"step-{id(admin_session)}")
+    tenant = Tenant(name="Step Co", slug=f"step-{uuid.uuid4().hex[:12]}")
     admin_session.add(tenant)
     await admin_session.flush()
     user = User(tenant_id=tenant.id, email="s@x.test", password_hash="x", role=Role.ADMIN)

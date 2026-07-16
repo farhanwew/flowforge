@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, String, Text, func
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -39,3 +39,16 @@ class Workflow(Base, TenantScopedMixin):
     # nullable, backfills existing rows, then sets NOT NULL — matching this
     # model's declared state only after 0002 runs. See migrations/versions/0002_*.
     is_active: Mapped[bool] = mapped_column(nullable=False, server_default="true")
+
+    # Optimistic-concurrency counter (migration 0005) — NOT the same thing as
+    # workflow_versions.version_number, which is the DAG content version.
+    # `version_id_col` below makes SQLAlchemy auto-bump this and guard the
+    # UPDATE with `WHERE lock_version = <value this session read>`, raising
+    # StaleDataError on a lost-update race between two overlapping requests.
+    # That alone doesn't enforce "the client's PATCH was based on what they
+    # last saw" across separate HTTP requests, though — the router additionally
+    # compares the client-supplied expected lock_version against the freshly
+    # loaded row before applying any change, and 409s on mismatch.
+    lock_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+
+    __mapper_args__ = {"version_id_col": lock_version}

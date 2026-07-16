@@ -17,6 +17,7 @@ erDiagram
 
     USERS ||--o{ WORKFLOWS : "created_by"
     USERS ||--o{ WORKFLOW_VERSIONS : "created_by"
+    USERS ||--o{ REFRESH_TOKENS : "owns"
 
     WORKFLOWS ||--o{ WORKFLOW_VERSIONS : "has versions"
     WORKFLOWS ||--o| WORKFLOW_VERSIONS : "current_version_id"
@@ -52,6 +53,7 @@ erDiagram
         uuid current_version_id FK
         uuid created_by FK
         boolean is_active
+        int lock_version "optimistic concurrency (branch 04)"
         timestamptz deleted_at "soft delete"
         timestamptz created_at
         timestamptz updated_at
@@ -104,6 +106,16 @@ erDiagram
         enum level "debug|info|warning|error"
         text message
     }
+
+    REFRESH_TOKENS {
+        uuid id PK
+        uuid user_id FK
+        uuid tenant_id "not RLS-scoped, see below"
+        varchar token_hash UK
+        timestamptz expires_at
+        timestamptz revoked_at
+        timestamptz created_at
+    }
 ```
 
 ## Notes that don't fit in a diagram
@@ -125,3 +137,12 @@ erDiagram
 - **All primary keys are UUID**, not sequential integers — defuses
   cross-tenant ID enumeration as an attack surface by construction (RLS
   blocks the read regardless, but this removes the guessing signal entirely).
+- **`REFRESH_TOKENS` is deliberately NOT RLS-scoped** — its lookup key
+  (`token_hash`) is itself a bearer secret, not a tenant-scoped resource, and
+  it's looked up before any tenant context is established (same
+  bootstrapping problem as login). Always queried by `token_hash` on the
+  admin connection; see [`docs/auth.md`](./auth.md).
+- **`WORKFLOWS.lock_version`** backs optimistic concurrency on `PATCH
+  /workflows/{id}` (branch 04) — a dedicated counter, not the same thing as
+  `WORKFLOW_VERSIONS.version_number` (the DAG content version). See
+  [`Prompts/04-workflow-crud.md`](../Prompts/04-workflow-crud.md).
