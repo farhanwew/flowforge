@@ -3,7 +3,9 @@
 A real-time, multi-tenant workflow orchestration engine. See [`PLAN.md`](./PLAN.md) for the
 architecture and [`APP_DETAILS.md`](./APP_DETAILS.md) for the full spec.
 
-> **Status:** Triggers -- manual, cron, webhook (branch 05). Branch 08 replaces this README with the full
+> **Status:** Realtime dashboard -- SSE live status, DAG view, run history, 24h health panel
+> (branch 06). Browser verification of the frontend is pending in this branch (local Docker
+> issue -- see `docs/realtime.md`). Branch 08 replaces this README with the full
 > setup / architecture / trade-offs writeup.
 
 ## Run the whole stack
@@ -45,6 +47,7 @@ curl -X POST http://localhost:8000/api/auth/login \
 - **Auth:** [`docs/auth.md`](./docs/auth.md) — JWT + refresh token flow, RBAC matrix, tenant-context bridge, with a sequence diagram.
 - **Workflow CRUD:** [`docs/workflow-crud.md`](./docs/workflow-crud.md) — cursor pagination, optimistic concurrency, copy-forward versioning, rate limiting, with diagrams.
 - **Triggers:** [`docs/triggers.md`](./docs/triggers.md) — manual/cron/webhook, the shared enqueue path, HMAC signing, and no-double-fire scheduling, with diagrams.
+- **Realtime dashboard:** [`docs/realtime.md`](./docs/realtime.md) — SSE LISTEN-then-snapshot-then-flush design, DAG-from-definition rendering, and two EXPLAIN results (one index that helps ~180x, one that was tested and deliberately left out).
 - **Architecture decisions:** [`docs/adr/`](./docs/adr/) — tenant isolation, execution model, AI feature choice.
 
 Two database roles are in play, deliberately:
@@ -74,6 +77,15 @@ uv run pytest                           # full test suite (RLS, rollback, constr
 cd web
 npm install
 npm run dev                               # http://localhost:5173, proxies /api → :8000
+npm run test                              # SSE reducer unit tests
+```
+
+TS types are generated from a static `openapi.json` (not a live-server
+dependency — deterministic, CI-friendly):
+
+```bash
+cd backend && PYTHONPATH=. uv run python scripts/export_openapi.py
+cd web && npm run typegen
 ```
 
 ## Layout
@@ -84,4 +96,4 @@ npm run dev                               # http://localhost:5173, proxies /api 
 - `web/` — React + TypeScript (Vite) SPA
 - `Prompts/` — per-feature build prompts + shared context
 - `docs/adr/` — architecture decision records
-- `docs/data-model.md`, `docs/query-optimization.md`, `docs/engine.md`, `docs/auth.md`, `docs/workflow-crud.md`, `docs/triggers.md` — architecture docs
+- `docs/data-model.md`, `docs/query-optimization.md`, `docs/engine.md`, `docs/auth.md`, `docs/workflow-crud.md`, `docs/triggers.md`, `docs/realtime.md` — architecture docs

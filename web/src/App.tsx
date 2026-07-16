@@ -1,54 +1,53 @@
-import { useEffect, useState } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { Toaster } from "@/components/ui/sonner";
 
-// Walking-skeleton shape. Branch 06 replaces this with generated OpenAPI types.
-type Health = { status: string; db: string; version: string };
+import { AppShell } from "@/components/AppShell";
+import { RequireAuth } from "@/components/RequireAuth";
+import { AuthProvider } from "@/lib/auth-context";
+import { HealthPanelPage } from "@/routes/HealthPanelPage";
+import { LiveRunPage } from "@/routes/LiveRunPage";
+import { LoginPage } from "@/routes/LoginPage";
+import { RunHistoryPage } from "@/routes/RunHistoryPage";
+import { WorkflowDetailPage } from "@/routes/WorkflowDetailPage";
+import { WorkflowListPage } from "@/routes/WorkflowListPage";
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      // Cross-tenant/auth failures shouldn't silently retry into a
+      // multi-second spinner -- REST is the source of truth (architecture
+      // note), so a failed fetch should surface promptly via ErrorState.
+      retry: 1,
+    },
+  },
+});
 
 export function App() {
-  const [health, setHealth] = useState<Health | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    fetch("/api/health")
-      .then((r) => {
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        return r.json() as Promise<Health>;
-      })
-      .then(setHealth)
-      .catch((e) => setError(String(e)));
-  }, []);
-
-  const healthy = health?.status === "ok" && health?.db === "ok";
-
   return (
-    <main
-      style={{
-        fontFamily: "system-ui, sans-serif",
-        maxWidth: 480,
-        margin: "10vh auto",
-        padding: 24,
-      }}
-    >
-      <h1>FlowForge</h1>
-      <p style={{ color: "#666" }}>Walking skeleton — full stack connectivity check.</p>
-
-      <div
-        style={{
-          marginTop: 24,
-          padding: 16,
-          borderRadius: 8,
-          border: "1px solid #ddd",
-          background: healthy ? "#e9f9ee" : "#fdeaea",
-        }}
-      >
-        {error && <span>❌ API unreachable: {error}</span>}
-        {!error && !health && <span>⏳ Checking…</span>}
-        {health && (
-          <span>
-            {healthy ? "✅" : "⚠️"} API <b>{health.status}</b> · DB <b>{health.db}</b> ·
-            v{health.version}
-          </span>
-        )}
-      </div>
-    </main>
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>
+        <BrowserRouter>
+          <Routes>
+            <Route path="/login" element={<LoginPage />} />
+            <Route
+              element={
+                <RequireAuth>
+                  <AppShell />
+                </RequireAuth>
+              }
+            >
+              <Route path="/" element={<WorkflowListPage />} />
+              <Route path="/workflows/:workflowId" element={<WorkflowDetailPage />} />
+              <Route path="/runs/:runId" element={<LiveRunPage />} />
+              <Route path="/history" element={<RunHistoryPage />} />
+              <Route path="/health" element={<HealthPanelPage />} />
+            </Route>
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </BrowserRouter>
+        <Toaster />
+      </AuthProvider>
+    </QueryClientProvider>
   );
 }
