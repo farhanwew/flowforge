@@ -84,27 +84,49 @@ evaluator, never arbitrary code" invariant the engine already holds (`docs/engin
 ## Scope revision: an interactive builder, not just a static preview
 
 The originally planned UI was AI-generate → **read-only** DAG preview → Save. Mid-session,
-this was expanded to an **interactive builder**: the canvas AI-generate seeds is the same
-editable canvas reachable from a blank workflow. Each node has `+` (opens a step-type
-picker — http/delay/script — and appends a child step) and `−` (deletes the node,
-reconnecting its children to the deleted node's own parents — "skip-connect"). This is
-explicitly **beyond spec section G**, taken on as an intentional addition, not a
-requirement. `conditional` steps are supported by generation but not by the interactive
-picker (their two branch lists plus the `depends_on` coupling don't fit "grow only via
-add-child") — a generated conditional step still renders on the canvas, just isn't
-buildable from scratch through `+`.
+this was expanded to an **interactive builder**, then expanded again after a round of real
+browser testing (below). This is explicitly **beyond spec section G**, taken on as an
+intentional addition, not a requirement.
+
+Current shape:
+
+- **Start node** (canvas anchor, not a DAG step) — clicking it picks the trigger: Manual /
+  Schedule (cron) / Webhook. Never reaches `dag_definition`; on Save, schedule and webhook
+  are separate calls (`POST /workflows/{id}/schedules`, the rotate-secret endpoint) made
+  *after* the workflow itself is created. See `lib/trigger-config.ts`.
+- **Every step node** has `+` (http/delay/script: one button, opens a step-type dialog and
+  appends a child) or, for `conditional`, **two** `+` buttons (if-true / if-false, each
+  appending to the matching `config.if_true`/`if_false` array *and* setting the new step's
+  `depends_on` to the conditional's id in one reducer action). `−` deletes a node,
+  reconnecting its children to the deleted node's own parents ("skip-connect").
+- **Steps panel**: a collapsible, trace-style tree (Langfuse-inspired) synced to the canvas
+  — same `state.steps` array, indentation by depth, chevron per parent, branch labels, a
+  per-type icon, and a one-line summary (not fake execution timing — this is an unsaved,
+  never-run draft). Clicking either the canvas or the panel opens the config sheet,
+  highlights both, and centers the canvas via React Flow's `fitView`.
+- **Step naming and "Save & Run"** — an optional per-step display name, and a second save
+  button that triggers a run immediately after saving.
+
+The AI-generate entry point (textarea + Generate button) was **removed from the UI**
+mid-session to reduce clutter while the manual builder was being fixed up — the backend
+endpoint and the `useGenerateDag` hook are untouched and still fully functional, just not
+currently wired to a button.
 
 Client-side validation is deliberately **not** a full mirror of the branch-02 validator —
 the server validator (via `POST /workflows`) remains the sole authority; a client-side bug
 must never be able to persist an invalid DAG. This trades instant inline feedback for a
-smaller, less drift-prone surface.
+smaller, less drift-prone surface. Drag-to-connect / manual edge editing (an n8n-style
+free-form canvas) was discussed and deliberately not built — this builder stays
+guided/button-driven.
 
 Frontend layer shape (`web/src/`): `lib/builder-state.ts` (a pure, dependency-free reducer —
-same pattern as branch 06's `run-events.ts` — so add/delete/reconnect logic is directly
-unit-tested), `lib/dag-layout.ts` (dagre layout extracted out of branch 06's `DagCanvas` so
-both the read-only viewer and this builder share one implementation),
-`components/BuilderStepNode.tsx` (the `+`/`−` node), `components/StepConfigSheet.tsx`
-(per-type config form), `routes/WorkflowBuilderPage.tsx` (`/workflows/new`).
+same pattern as branch 06's `run-events.ts` — so add/delete/reconnect/rename logic is
+directly unit-tested), `lib/dag-layout.ts` (dagre layout shared with branch 06's
+`DagCanvas`), `lib/trigger-config.ts`, `components/BuilderStepNode.tsx` /
+`TriggerStartNode.tsx` (canvas nodes), `components/BuilderStepList.tsx` (the tree panel),
+`components/AddStepTypeDialog.tsx` (the step-type picker — a `Dialog`, not a popover; see
+"the real bug" below), `components/StepConfigSheet.tsx` / `TriggerConfigSheet.tsx`,
+`routes/WorkflowBuilderPage.tsx` (`/workflows/new`).
 
 ## Verification performed
 
@@ -112,16 +134,43 @@ Backend: 12 tests (`test_ai_service.py`, `test_ai_integration.py`) against a moc
 provider — valid-first-try, invalid-then-repaired, permanently-invalid, provider-error,
 prompt-injection-contained, RBAC denial, oversized-input rejection. Full suite: 123 passing.
 
-Frontend: `tsc -b` / `vite build` / `vitest run` all pass; 10 new `builder-state.test.ts`
-cases (add-child, delete-leaf, delete-middle-reconnects, delete-root, delete-with-two-
-children, delete-nonexistent-noop, update-config, reset).
+Frontend: `tsc -b` / `vite build` / `vitest run` all pass; 20 `lib/*.test.ts` cases total
+(`builder-state.ts` covers add-child off the root anchor and off a real step, id-collision
+no-op, conditional if-true/if-false wiring, delete-leaf, delete-middle-reconnects,
+delete-root, delete-conditional-branch-target, delete-nonexistent-noop, update-config,
+rename, reset, plus `defaultConfigFor`).
 
 Live-stack (`docker compose up --build`, real Postgres, no mocks): `POST /workflows` with a
 builder-shaped `dag_definition` succeeded end-to-end — the Save path is contract-compatible
 with the real backend. `POST /ai/generate-dag` with no `AI_API_KEY` configured returned a
 clean `502`, not a crash.
 
-**Not verified: the interactive canvas itself**, for the same reason as branch 06 — no
-browser automation tool is available in this environment. The delete/reconnect *logic* is
-unit-tested; whether clicking `+`, the type picker, and the config sheet actually wire up
-correctly on screen was not observed. Eyeball this in a real browser before merge.
+**The interactive canvas was manually browser-tested by the user** across several rounds
+(not by this agent — no browser automation tool is available in this environment). First
+pass surfaced a config-seeding bug (a brand-new step's `config: {}` failed server validation
+immediately on Save) — fixed via `defaultConfigFor(type)`. A later, more consequential round
+found that `+` and delete didn't work **at all** on the canvas once a node had more than one
+child (branching). Several wrong theories were chased (drag swallowing the tap, dagre
+spacing too tight causing sibling overlap — real but not *the* bug, stayed fixed, a
+hand-rolled popover with a `document`-level `mousedown` listener — also real, replaced by a
+centralized `AddStepTypeDialog`) before the actual root cause: **React Flow v12 sets
+`pointer-events: none` on a node when it has no `isSelectable`/`isDraggable`/`onClick`** —
+true here, since selection is handled manually via `selectedId` state, not React Flow's
+built-in mechanism. Every button inside every node was silently unclickable at the CSS
+level, regardless of which popover implementation was used. Fixed with a no-op
+`onNodeClick={() => {}}` on `<ReactFlow>`. Confirmed working by the user afterward.
+
+This is the clearest evidence yet for the "logic is unit-tested, DOM wiring wasn't verified"
+caveat: `builder-state.ts`'s reducer logic was correct the whole time (still is, 20/20
+tests) — the bug was entirely in a CSS side effect no unit test or `vite build` could catch.
+Real-browser testing is not optional for this kind of UI; it found the one bug class that
+static checks structurally cannot.
+
+### CI gap found and fixed
+
+Separately, `.github/workflows/ci.yml`'s `web` job only ran `typecheck` + `build` —
+`npm run test` (vitest) was never actually wired into CI, on this branch *or* branch 06.
+Every "vitest passes" claim in this doc and in `docs/realtime.md` was true locally but not
+enforced by CI. Fixed: added a `Test` step (`npm run test`) to the `web` job, ordered before
+`build` so a broken build can't mask a failing test. Retroactively noted in
+`docs/realtime.md`.

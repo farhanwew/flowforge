@@ -8,19 +8,12 @@
 // by the caller) -- a reducer that calls crypto.randomUUID() internally
 // isn't pure and can't be asserted against deterministically.
 
-// "conditional" is deferred from the *interactive* builder -- its two
-// branch lists plus the depends_on coupling (Prompts/07-ai-feature.md)
-// don't fit "grow only via add-child", so the `+` picker only offers these
-// three. AI generation can still return a conditional step (the backend
-// validator supports it), so BuilderStep.type stays a plain `string` below
-// rather than this narrower union -- a generated DAG's conditional nodes
-// still render on the canvas via `reset` instead of being silently dropped
-// or crashing; they're just not editable/addable through the picker.
-export type BuilderStepType = "http" | "delay" | "script";
+export type BuilderStepType = "http" | "delay" | "script" | "conditional";
 
 export interface BuilderStep {
   id: string;
   type: string;
+  name?: string;
   depends_on: string[];
   config: Record<string, unknown>;
 }
@@ -29,15 +22,71 @@ export interface BuilderState {
   steps: BuilderStep[];
 }
 
-export function initialBuilderState(rootId: string, rootType: BuilderStepType): BuilderState {
-  return { steps: [{ id: rootId, type: rootType, depends_on: [], config: {} }] };
+// "start" is never a BuilderStep -- it's a purely visual anchor for the
+// canvas's trigger-config node (WorkflowBuilderPage renders it separately,
+// outside `state.steps`, and it never reaches dag_definition). Adding a
+// child to this id produces a true DAG root (depends_on: []), not a step
+// that depends on a nonexistent "start" step -- the server validator would
+// reject a depends_on reference to an id that isn't in `steps`.
+export const ROOT_ANCHOR_ID = "start";
+
+// Every newly created step starts with a config that already passes the
+// server's per-type validation -- an empty {} looks harmless client-side
+// but fails immediately on Save ("url: Field required" / "duration_ms:
+// Field required"), and nothing before this forced the user to open the
+// config sheet first. url/expression default to "" (a syntactically
+// valid, if useless, string) since neither has a safe non-empty default;
+// duration_ms defaults to a real usable value.
+export function defaultConfigFor(type: BuilderStepType): Record<string, unknown> {
+  switch (type) {
+    case "http":
+      return { method: "GET", url: "" };
+    case "delay":
+      return { duration_ms: 1000 };
+    case "script":
+      return { expression: "" };
+    case "conditional":
+      return { expression: "", if_true: [], if_false: [] };
+  }
+}
+
+export function initialBuilderState(): BuilderState {
+  return { steps: [] };
 }
 
 export type BuilderAction =
   | { type: "reset"; steps: BuilderStep[] }
-  | { type: "add_child"; parentId: string; newId: string; stepType: BuilderStepType }
+  | {
+      type: "add_child";
+      parentId: string;
+      newId: string;
+      stepType: BuilderStepType;
+      // Required when the parent is a conditional step -- which of its two
+      // branch lists (config.if_true / config.if_false) the new step joins.
+      // The branch-02 validator requires a branch target to declare
+      // depends_on: [conditional_id], which every add_child already does,
+      // AND the conditional to list the target's id in the matching branch
+      // array -- this is the other half of that coupling.
+      branch?: "if_true" | "if_false";
+    }
   | { type: "delete"; id: string }
-  | { type: "update_config"; id: string; config: Record<string, unknown> };
+  | { type: "update_config"; id: string; config: Record<string, unknown> }
+  | { type: "rename"; id: string; name: string };
+
+function stripBranchReferences(step: BuilderStep, removedId: string): BuilderStep {
+  if (step.type !== "conditional") return step;
+  const ifTrue = Array.isArray(step.config.if_true) ? (step.config.if_true as string[]) : [];
+  const ifFalse = Array.isArray(step.config.if_false) ? (step.config.if_false as string[]) : [];
+  if (!ifTrue.includes(removedId) && !ifFalse.includes(removedId)) return step;
+  return {
+    ...step,
+    config: {
+      ...step.config,
+      if_true: ifTrue.filter((id) => id !== removedId),
+      if_false: ifFalse.filter((id) => id !== removedId),
+    },
+  };
+}
 
 export function builderReducer(state: BuilderState, action: BuilderAction): BuilderState {
   switch (action.type) {
@@ -46,13 +95,24 @@ export function builderReducer(state: BuilderState, action: BuilderAction): Buil
 
     case "add_child": {
       if (state.steps.some((s) => s.id === action.newId)) return state; // id collision guard
+      const parent = state.steps.find((s) => s.id === action.parentId);
       const newStep: BuilderStep = {
         id: action.newId,
         type: action.stepType,
-        depends_on: [action.parentId],
-        config: {},
+        depends_on: action.parentId === ROOT_ANCHOR_ID ? [] : [action.parentId],
+        config: defaultConfigFor(action.stepType),
       };
-      return { steps: [...state.steps, newStep] };
+      let steps = [...state.steps, newStep];
+      if (parent?.type === "conditional" && action.branch) {
+        steps = steps.map((s) => {
+          if (s.id !== parent.id) return s;
+          const existing = Array.isArray(s.config[action.branch!])
+            ? (s.config[action.branch!] as string[])
+            : [];
+          return { ...s, config: { ...s.config, [action.branch!]: [...existing, action.newId] } };
+        });
+      }
+      return { steps };
     }
 
     case "delete": {
@@ -61,14 +121,15 @@ export function builderReducer(state: BuilderState, action: BuilderAction): Buil
       const remaining = state.steps
         .filter((s) => s.id !== action.id)
         .map((s) => {
-          if (!s.depends_on.includes(action.id)) return s;
+          const cleaned = stripBranchReferences(s, action.id);
+          if (!cleaned.depends_on.includes(action.id)) return cleaned;
           // Skip-connect: the deleted node's own parents take its place in
           // every child's depends_on, so removing a middle node doesn't
           // orphan the subtree below it. Deleting a root (depends_on: [])
           // just drops the edge -- its children become new roots.
-          const reconnected = new Set(s.depends_on.filter((d) => d !== action.id));
+          const reconnected = new Set(cleaned.depends_on.filter((d) => d !== action.id));
           for (const parentId of target.depends_on) reconnected.add(parentId);
-          return { ...s, depends_on: [...reconnected] };
+          return { ...cleaned, depends_on: [...reconnected] };
         });
       return { steps: remaining };
     }
@@ -77,6 +138,14 @@ export function builderReducer(state: BuilderState, action: BuilderAction): Buil
       return {
         steps: state.steps.map((s) =>
           s.id === action.id ? { ...s, config: action.config } : s,
+        ),
+      };
+    }
+
+    case "rename": {
+      return {
+        steps: state.steps.map((s) =>
+          s.id === action.id ? { ...s, name: action.name || undefined } : s,
         ),
       };
     }

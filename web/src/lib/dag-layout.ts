@@ -18,12 +18,23 @@ export interface DagDefinition {
 }
 
 export const NODE_WIDTH = 180;
-export const NODE_HEIGHT = 56;
+// The builder's node card renders +/- buttons hanging outside its own box
+// via negative offsets (-bottom-2, -top-2, and for conditional's two-branch
+// buttons, -left-6/-right-2), so its real on-screen footprint is bigger
+// than the 56px the card content alone needs. Sized generously (not just
+// content height + a small pad) specifically so that with 2+ siblings at
+// the same dagre rank (branching), their overhanging buttons don't overlap
+// into each other's clickable area -- that overlap was making + and delete
+// "not work" on branched nodes: the click was landing on the neighboring
+// node's card instead.
+export const NODE_HEIGHT = 88;
 
 export function layoutDag(steps: DagStep[]): { nodes: Node[]; edges: Edge[] } {
   const g = new dagre.graphlib.Graph();
   g.setDefaultEdgeLabel(() => ({}));
-  g.setGraph({ rankdir: "LR", nodesep: 40, ranksep: 80 });
+  // nodesep is the gap dagre leaves between siblings at the same rank --
+  // widened alongside NODE_HEIGHT for the same overhang reason above.
+  g.setGraph({ rankdir: "LR", nodesep: 64, ranksep: 96 });
 
   for (const step of steps) {
     g.setNode(step.id, { width: NODE_WIDTH, height: NODE_HEIGHT });
