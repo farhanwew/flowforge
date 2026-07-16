@@ -3,6 +3,7 @@ from app.models.execution_log import ExecutionLog
 from app.models.refresh_token import RefreshToken
 from app.models.run import Run, RunStatus, TriggerType
 from app.models.run_step import RunStep, StepStatus, StepType
+from app.models.schedule import Schedule
 from app.models.tenant import Tenant
 from app.models.user import Role, User
 from app.models.workflow import Workflow
@@ -16,6 +17,7 @@ __all__ = [
     "RefreshToken",
     "Workflow",
     "WorkflowVersion",
+    "Schedule",
     "Run",
     "RunStatus",
     "TriggerType",
