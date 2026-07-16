@@ -1,5 +1,6 @@
 from app.models.base import Base
 from app.models.execution_log import ExecutionLog
+from app.models.refresh_token import RefreshToken
 from app.models.run import Run, RunStatus, TriggerType
 from app.models.run_step import RunStep, StepStatus, StepType
 from app.models.tenant import Tenant
@@ -12,6 +13,7 @@ __all__ = [
     "Tenant",
     "User",
     "Role",
+    "RefreshToken",
     "Workflow",
     "WorkflowVersion",
     "Run",

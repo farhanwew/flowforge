@@ -2,20 +2,25 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
+from app.auth.router import router as auth_router
 from app.config import settings
 from app.db import engine
 
 app = FastAPI(title="FlowForge API", version=settings.app_version)
 
-# Permissive CORS for local dev. In production the frontend is served same-origin
-# via the nginx reverse proxy (see web/nginx.conf), so this is only a dev convenience.
-# TODO(03): tighten allowed origins once auth lands.
+# Origins tightened to CORS_ALLOW_ORIGINS (comma-separated, default
+# localhost:5173 dev) now that auth lands — see REVIEW.md finding #1 and the
+# TODO(03) this replaces. A wildcard is no longer acceptable once requests
+# carry bearer tokens: it widens the token-theft surface to any page that can
+# trick a user's browser into calling this API.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=settings.cors_origins_list,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(auth_router, prefix="/api")
 
 
 @app.get("/api/health")

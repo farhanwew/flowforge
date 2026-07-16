@@ -14,6 +14,12 @@ findings must be resolved before the API is exposed beyond `localhost`.
 
 ## 🟠 High (should fix before the API is reachable outside localhost)
 
+> ✅ **Resolved** in `feat/api-auth` — `allow_origins` now reads from
+> `CORS_ALLOW_ORIGINS` (comma-separated env var, default `http://localhost:5173`) via
+> `settings.cors_origins_list`. Verified live: an `OPTIONS` preflight from
+> `http://evil.example` gets no `Access-Control-Allow-Origin` header back; one from
+> `http://localhost:5173` does.
+
 **1. CORS allows any origin (`backend/app/main.py`)**
 ```python
 app.add_middleware(

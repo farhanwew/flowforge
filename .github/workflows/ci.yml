@@ -25,6 +25,7 @@ jobs:
       APP_DB_PASSWORD: flowforge_app_dev_only
       # Admin/superuser role — migrations only (also creates flowforge_app).
       ADMIN_DATABASE_URL: postgresql+asyncpg://flowforge:flowforge@localhost:5432/flowforge
+      JWT_SECRET_KEY: ci-test-secret-32-bytes-minimum-not-used-in-any-real-deployment
     defaults:
       run:
         working-directory: backend

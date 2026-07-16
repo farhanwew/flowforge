@@ -26,6 +26,8 @@ services:
       # `alembic upgrade head` (which also creates the flowforge_app role
       # above) before starting uvicorn.
       ADMIN_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-flowforge}:${POSTGRES_PASSWORD:-flowforge}@db:5432/${POSTGRES_DB:-flowforge}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-only-change-me-in-any-real-deployment-32bytes-min}
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-http://localhost:5173}
     ports:
       - "8000:8000"
     depends_on:
@@ -49,6 +51,10 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://flowforge_app:${APP_DB_PASSWORD:-flowforge_app_dev_only}@db:5432/${POSTGRES_DB:-flowforge}
       ADMIN_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-flowforge}:${POSTGRES_PASSWORD:-flowforge}@db:5432/${POSTGRES_DB:-flowforge}
+      # Never used by the worker directly — required only because app.config
+      # loads Settings() eagerly and app.db (which the worker imports) pulls
+      # app.config in transitively. Same value as the api service.
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-only-change-me-in-any-real-deployment-32bytes-min}
     depends_on:
       api:
         condition: service_healthy

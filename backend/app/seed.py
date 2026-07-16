@@ -14,13 +14,16 @@ import asyncio
 
 from sqlalchemy import select
 
+from app.auth.security import hash_password
 from app.db import SessionLocal, tenant_scoped_session
 from app.models import Role, User, Workflow, WorkflowVersion
 from app.models.tenant import Tenant
 
-# Placeholder only — real password hashing lands in feat/api-auth. Not a
-# usable credential.
-PLACEHOLDER_PASSWORD_HASH = "SEED_PLACEHOLDER_NOT_A_REAL_HASH"
+# Real argon2 hash of a known dev password so the seeded users are actually
+# usable for local login/E2E testing (feat/api-auth). Dev-only credential —
+# never used outside local/demo environments.
+SEED_PASSWORD = "flowforge-dev-password"  # noqa: S105 — dev-only seed credential
+SEED_PASSWORD_HASH = hash_password(SEED_PASSWORD)
 
 SAMPLE_DAG = {
     "name": "sample-workflow",
@@ -64,19 +67,19 @@ async def seed() -> None:
         admin = User(
             tenant_id=tenant_id,
             email="admin@acme.test",
-            password_hash=PLACEHOLDER_PASSWORD_HASH,
+            password_hash=SEED_PASSWORD_HASH,
             role=Role.ADMIN,
         )
         editor = User(
             tenant_id=tenant_id,
             email="editor@acme.test",
-            password_hash=PLACEHOLDER_PASSWORD_HASH,
+            password_hash=SEED_PASSWORD_HASH,
             role=Role.EDITOR,
         )
         viewer = User(
             tenant_id=tenant_id,
             email="viewer@acme.test",
-            password_hash=PLACEHOLDER_PASSWORD_HASH,
+            password_hash=SEED_PASSWORD_HASH,
             role=Role.VIEWER,
         )
         session.add_all([admin, editor, viewer])
