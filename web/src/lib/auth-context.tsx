@@ -8,6 +8,17 @@ import { setAccessToken, setRefreshHandler, setUnauthorizedHandler } from "@/api
 // httpOnly cookie to keep it out of JS reach entirely. The access token
 // stays in memory only (never persisted) since it's short-lived and
 // re-derived from the refresh token on reload.
+// Module-level dedup guard: refresh tokens rotate single-use on the server
+// (app/auth/router.py revokes the old token inside the same transaction that
+// validates it). Two concurrent refresh calls — e.g. a page-reload silent
+// refresh racing with a 401-triggered refresh from a query that fires before
+// the first refresh completes — would both send the same stored token; the
+// second one arrives after the server revoked it, fails, clears localStorage,
+// and forces a logout. A simple in-flight guard makes the second caller wait
+// on the first call instead of starting a parallel one. See
+// Prompts/08-workflow-completeness.md item 12 for the full race description.
+let _refreshInFlight: Promise<string | null> | null = null;
+
 const REFRESH_TOKEN_KEY = "flowforge.refresh_token";
 
 interface AuthState {
@@ -101,19 +112,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refresh = useCallback(async (): Promise<string | null> => {
+    if (_refreshInFlight) return _refreshInFlight;
     const refreshToken = localStorage.getItem(REFRESH_TOKEN_KEY);
     if (!refreshToken) return null;
     try {
-      const tokens = await postJson<TokenResponse>("/auth/refresh", {
+      _refreshInFlight = postJson<TokenResponse>("/auth/refresh", {
         refresh_token: refreshToken,
+      }).then(async (tokens) => {
+        localStorage.setItem(REFRESH_TOKEN_KEY, tokens.refresh_token);
+        await applyToken(tokens.access_token);
+        return tokens.access_token;
       });
-      localStorage.setItem(REFRESH_TOKEN_KEY, tokens.refresh_token);
-      await applyToken(tokens.access_token);
-      return tokens.access_token;
+      return await _refreshInFlight;
     } catch {
       localStorage.removeItem(REFRESH_TOKEN_KEY);
       setState({ accessToken: null, tenantId: null, userId: null, role: null, email: null });
       return null;
+    } finally {
+      _refreshInFlight = null;
     }
   }, [applyToken]);
 

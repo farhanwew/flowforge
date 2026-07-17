@@ -4,6 +4,7 @@ from sqlalchemy import text
 
 from app.ai.router import router as ai_router
 from app.auth.router import router as auth_router
+from app.auth.user_router import router as users_router
 from app.config import settings
 from app.db import engine
 from app.runs.router import router as runs_router
@@ -26,6 +27,7 @@ app.add_middleware(
 )
 
 app.include_router(auth_router, prefix="/api")
+app.include_router(users_router, prefix="/api")
 app.include_router(workflows_router, prefix="/api")
 app.include_router(runs_router, prefix="/api")
 app.include_router(schedules_router, prefix="/api")

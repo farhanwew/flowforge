@@ -15,6 +15,15 @@ final status — not batched until the whole DAG finishes. This is what makes
 "steps light up in real time" (section C) actually true: the worker passes
 a callback here that persists to run_steps and pg_notify's immediately,
 rather than the dashboard only finding out once the entire run is over.
+
+`on_step_start`, if given, is awaited right before a step's first real
+attempt (after the skip check, before `_run_with_retry`) -- not fired for a
+step that gets skipped, since it never actually starts. This is what lets
+the worker record `started_at`/status='running' (Prompts/08-workflow-
+completeness.md item 3 -- per-step duration needs a start timestamp that
+nothing wrote before this) and notify a 'running' delta, so a step
+visually goes pending -> running -> final instead of jumping straight from
+invisible to done.
 """
 
 import asyncio
@@ -27,12 +36,14 @@ from app.engine.steps import run_step as default_run_step
 
 StepRunner = Callable[[StepDefinition, dict[str, StepResult]], Awaitable[dict]]
 StepResultCallback = Callable[[str, StepResult], Awaitable[None]]
+StepStartCallback = Callable[[str], Awaitable[None]]
 
 
 async def execute_dag(
     dag: DAGDefinition,
     run_step: StepRunner = default_run_step,
     on_step_result: StepResultCallback | None = None,
+    on_step_start: StepStartCallback | None = None,
 ) -> dict[str, StepResult]:
     """Runs every step in `dag`, respecting depends_on, and returns the final
     StepResult per step id. Raises WorkflowTimeoutError if the global
@@ -58,6 +69,8 @@ async def execute_dag(
                 await record(step.id, StepResult(status="skipped", error=skip_reason))
                 return
 
+            if on_step_start is not None:
+                await on_step_start(step.id)
             await _run_with_retry(step, results, run_step, record)
         finally:
             events[step.id].set()

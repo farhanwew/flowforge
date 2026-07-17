@@ -9,7 +9,7 @@ import {
 } from "@xyflow/react";
 import type { Node, NodeTypes } from "@xyflow/react";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 
 import { AddStepTypeDialog } from "@/components/AddStepTypeDialog";
 import { Button } from "@/components/ui/button";
@@ -29,15 +29,18 @@ import { api } from "@/api/client";
 import { ErrorState, errorMessage } from "@/components/ErrorState";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Skeleton } from "@/components/ui/skeleton";
 import { StepConfigSheet } from "@/components/StepConfigSheet";
 import { TriggerConfigSheet } from "@/components/TriggerConfigSheet";
 import { TriggerStartNode } from "@/components/TriggerStartNode";
 import type { TriggerStartNodeData } from "@/components/TriggerStartNode";
-import { useCreateWorkflow } from "@/hooks/useWorkflows";
-import { useCreateSchedule, useRotateWebhookSecret } from "@/hooks/useTriggerSetup";
+import { useCreateWorkflow, useCurrentVersion, useUpdateWorkflow, useWorkflow } from "@/hooks/useWorkflows";
+import { useTriggerRun } from "@/hooks/useRuns";
+import { useCreateSchedule, useRotateWebhookSecret, useSchedules } from "@/hooks/useTriggerSetup";
 import { layoutDag } from "@/lib/dag-layout";
 import type { BuilderStep, BuilderStepType } from "@/lib/builder-state";
 import { ROOT_ANCHOR_ID, builderReducer, initialBuilderState } from "@/lib/builder-state";
+import { validateDag } from "@/lib/dag-validate";
 import { DEFAULT_TRIGGER } from "@/lib/trigger-config";
 import type { TriggerConfig } from "@/lib/trigger-config";
 
@@ -63,8 +66,14 @@ export function WorkflowBuilderPage() {
 function WorkflowBuilderInner() {
   const navigate = useNavigate();
   const { fitView } = useReactFlow();
+  // Present on /workflows/:workflowId/edit, absent on /workflows/new --
+  // Prompts/08-workflow-completeness.md item 4.
+  const { workflowId } = useParams<{ workflowId?: string }>();
+  const isEditMode = workflowId !== undefined;
+
   const [state, dispatch] = useReducer(builderReducer, initialBuilderState());
   const idCounter = useRef(0);
+  const loadedRef = useRef(false);
 
   const [configuringId, setConfiguringId] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -83,9 +92,51 @@ function WorkflowBuilderInner() {
     runAfterDismiss?: boolean;
   } | null>(null);
 
+  const existingWorkflow = useWorkflow(isEditMode ? workflowId : null);
+  const existingVersion = useCurrentVersion(isEditMode ? workflowId : null);
+  const existingSchedules = useSchedules(isEditMode ? workflowId : null);
+
   const createWorkflow = useCreateWorkflow();
+  const updateWorkflow = useUpdateWorkflow(workflowId ?? "");
   const createSchedule = useCreateSchedule();
   const rotateWebhookSecret = useRotateWebhookSecret();
+  // Only meaningful once a workflow row exists to run -- a brand-new draft
+  // has nothing saved yet to trigger, unlike "Save & Run" which saves first.
+  const triggerRun = useTriggerRun(workflowId ?? "");
+
+  // Loads the existing DAG + trigger into builder state, once, as soon as
+  // all three queries have settled -- not on every refetch (a rollback
+  // triggered from another tab shouldn't yank the canvas out from under an
+  // in-progress edit). Trigger editing is intentionally read-only in this
+  // mode (see TriggerConfigSheet's readOnly prop below): correctly
+  // reconciling "the user changed the schedule while editing" against
+  // "create a new schedule vs PATCH the existing one" is real complexity
+  // this phase scopes out -- the trigger is loaded and preserved, just not
+  // editable from here yet. See Prompts/08-workflow-completeness.md item 4.
+  useEffect(() => {
+    if (!isEditMode || loadedRef.current) return;
+    if (!existingWorkflow.data || existingVersion.data === undefined) return;
+    if (existingSchedules.isLoading) return;
+    loadedRef.current = true;
+
+    setName(existingWorkflow.data.name);
+    setWorkflowDescription(existingWorkflow.data.description ?? "");
+
+    const rawSteps = (existingVersion.data?.dag_definition.steps as BuilderStep[] | undefined) ?? [];
+    dispatch({ type: "reset", steps: rawSteps });
+    const maxSuffix = rawSteps.reduce((max, s) => {
+      const match = /_(\d+)$/.exec(s.id);
+      return match ? Math.max(max, Number(match[1])) : max;
+    }, 0);
+    idCounter.current = maxSuffix;
+
+    const activeSchedule = existingSchedules.data?.find((s) => s.active);
+    if (activeSchedule) {
+      setTrigger({ type: "schedule", cronExpr: activeSchedule.cron_expr, timezone: activeSchedule.timezone });
+    } else if (existingWorkflow.data.webhook_token) {
+      setTrigger({ type: "webhook" });
+    }
+  }, [isEditMode, existingWorkflow.data, existingVersion.data, existingSchedules.data, existingSchedules.isLoading]);
 
   const nextId = useCallback((type: string) => {
     idCounter.current += 1;
@@ -145,6 +196,14 @@ function WorkflowBuilderInner() {
   const onRename = useCallback((id: string, name: string) => {
     dispatch({ type: "rename", id, name });
   }, []);
+
+  const onSaveRetryTimeout = useCallback(
+    (id: string, retry: BuilderStep["retry"], timeout_ms: number) => {
+      if (!retry) return;
+      dispatch({ type: "update_retry_timeout", id, retry, timeout_ms });
+    },
+    [],
+  );
 
   // The Start node is a purely visual anchor -- it's never in state.steps
   // (see ROOT_ANCHOR_ID in builder-state.ts). It's injected here only so
@@ -217,24 +276,65 @@ function WorkflowBuilderInner() {
   const configuringStep: BuilderStep | null =
     state.steps.find((s) => s.id === configuringId) ?? null;
 
+  // Transitive ancestors of the step being configured (walked via
+  // depends_on), for the conditional expression's reference helper --
+  // never the whole workflow, since a step further down a sibling branch
+  // hasn't necessarily run by the time this one evaluates.
+  const configuringAncestors = useMemo(() => {
+    if (!configuringStep) return [];
+    const byId = new Map(state.steps.map((s) => [s.id, s] as const));
+    const visited = new Set<string>();
+    const result: { id: string; type: string }[] = [];
+    const queue = [...configuringStep.depends_on];
+    while (queue.length > 0) {
+      const id = queue.shift()!;
+      if (visited.has(id)) continue;
+      visited.add(id);
+      const s = byId.get(id);
+      if (!s) continue;
+      result.push({ id: s.id, type: s.type });
+      queue.push(...s.depends_on);
+    }
+    return result;
+  }, [configuringStep, state.steps]);
+
   async function saveWorkflow() {
+    const validation = validateDag(state.steps);
+    if (!validation.ok) {
+      throw new Error(validation.errors.join(" "));
+    }
+
+    const dagDefinition = {
+      name: name || "workflow",
+      steps: state.steps.map((s) => ({
+        id: s.id,
+        type: s.type,
+        name: s.name,
+        depends_on: s.depends_on,
+        config: s.config,
+        retry: s.retry,
+        timeout_ms: s.timeout_ms,
+      })),
+    };
+    if (isEditMode) {
+      return updateWorkflow.mutateAsync({
+        expected_lock_version: existingWorkflow.data!.lock_version,
+        name,
+        description: workflowDescription || null,
+        dag_definition: dagDefinition,
+      });
+    }
     return createWorkflow.mutateAsync({
       name,
       description: workflowDescription || null,
-      dag_definition: {
-        name: name || "workflow",
-        steps: state.steps.map((s) => ({
-          id: s.id,
-          type: s.type,
-          name: s.name,
-          depends_on: s.depends_on,
-          config: s.config,
-        })),
-      },
+      dag_definition: dagDefinition,
     });
   }
 
   async function afterSave(workflow: Awaited<ReturnType<typeof saveWorkflow>>) {
+    // Trigger provisioning only runs for a brand-new workflow -- edit mode
+    // leaves the existing trigger alone (see the read-only note above).
+    if (isEditMode) return workflow;
     if (trigger.type === "schedule") {
       await createSchedule.mutateAsync({
         workflowId: workflow.id,
@@ -259,10 +359,20 @@ function WorkflowBuilderInner() {
     if (result) navigate(`/workflows/${result.id}`);
   }
 
+  // Plain "Run" -- test the already-saved version as-is, without saving
+  // whatever draft edits are currently in the canvas. Distinct from "Save &
+  // Run" below, which persists the current draft first.
+  async function onRunOnly() {
+    const run = await triggerRun.mutateAsync();
+    navigate(`/runs/${run.id}`);
+  }
+
   async function onSaveAndRun() {
     const workflow = await saveWorkflow();
-    // For webhooks, show the secret dialog first -- trigger run after dismissal.
-    if (trigger.type === "webhook") {
+    // For webhooks, show the secret dialog first -- trigger run after
+    // dismissal. Only reachable when !isEditMode (afterSave short-circuits
+    // in edit mode before ever setting trigger.type === "webhook" here).
+    if (!isEditMode && trigger.type === "webhook") {
       const secret = await rotateWebhookSecret.mutateAsync(workflow.id);
       setWebhookReveal({
         workflowId: workflow.id,
@@ -281,18 +391,31 @@ function WorkflowBuilderInner() {
   }
 
   const saveError =
-    createWorkflow.error ?? createSchedule.error ?? rotateWebhookSecret.error ?? null;
+    createWorkflow.error ?? updateWorkflow.error ?? createSchedule.error ??
+    rotateWebhookSecret.error ?? existingWorkflow.error ?? triggerRun.error ?? null;
   const isSaving =
-    createWorkflow.isPending || createSchedule.isPending || rotateWebhookSecret.isPending;
+    createWorkflow.isPending || updateWorkflow.isPending || createSchedule.isPending ||
+    rotateWebhookSecret.isPending;
+
+  if (isEditMode && (existingWorkflow.isLoading || existingVersion.isLoading || !loadedRef.current)) {
+    return <Skeleton className="h-96 w-full" />;
+  }
 
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <h1 className="text-xl font-semibold">New workflow</h1>
+        <h1 className="text-xl font-semibold">
+          {isEditMode ? `Edit workflow: ${existingWorkflow.data?.name}` : "New workflow"}
+        </h1>
         <div className="flex items-center gap-2">
           <Button variant="outline" onClick={onSave} disabled={isSaving || !name}>
             {isSaving ? "Saving..." : "Save workflow"}
           </Button>
+          {isEditMode && (
+            <Button variant="outline" onClick={onRunOnly} disabled={triggerRun.isPending}>
+              {triggerRun.isPending ? "Running..." : "Run"}
+            </Button>
+          )}
           <Button onClick={onSaveAndRun} disabled={isSaving || !name}>
             {isSaving ? "Saving..." : "Save & Run"}
           </Button>
@@ -385,6 +508,7 @@ function WorkflowBuilderInner() {
         open={triggerSheetOpen}
         onOpenChange={setTriggerSheetOpen}
         onSave={setTrigger}
+        readOnly={isEditMode}
       />
 
       <StepConfigSheet
@@ -393,6 +517,8 @@ function WorkflowBuilderInner() {
         onOpenChange={(open) => !open && setConfiguringId(null)}
         onSave={onSaveConfig}
         onRename={onRename}
+        onSaveRetryTimeout={onSaveRetryTimeout}
+        ancestors={configuringAncestors}
       />
 
       <Dialog

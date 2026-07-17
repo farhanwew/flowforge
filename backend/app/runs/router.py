@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import Principal, get_tenant_db, require
 from app.auth.permissions import Permission
-from app.models import ExecutionLog, Run, RunStatus, RunStep, TriggerType, WorkflowVersion
+from app.models import ExecutionLog, Run, RunStatus, RunStep, TriggerType, Workflow, WorkflowVersion
 from app.runs.lookups import get_visible_run_or_404
 from app.runs.schemas import ExecutionLogOut, HealthSummaryOut, RunDetailOut, RunStepOut
 from app.runs.serializers import execution_log_out, run_step_out
@@ -51,7 +51,11 @@ async def list_runs(
     `GET /workflows/{id}/runs`, which stays scoped to one workflow for the
     workflow-detail context. Same keyset shape as branch 04, riding the new
     `ix_runs_tenant_created` index (migration 0007)."""
-    stmt = select(Run)
+    stmt = (
+        select(Run, Workflow.name, WorkflowVersion.version_number)
+        .join(Workflow, Run.workflow_id == Workflow.id)
+        .outerjoin(WorkflowVersion, Run.workflow_version_id == WorkflowVersion.id)
+    )
     if status_filter is not None:
         stmt = stmt.where(Run.status == status_filter)
     if trigger_type is not None:
@@ -69,11 +73,17 @@ async def list_runs(
             _keyset_older_than(Run.created_at, Run.id, cursor_created_at, cursor_id)
         )
     stmt = stmt.order_by(Run.created_at.desc(), Run.id.desc()).limit(limit + 1)
-    rows = list((await db.execute(stmt)).scalars().all())
+    rows = list((await db.execute(stmt)).all())
     has_more = len(rows) > limit
     rows = rows[:limit]
-    next_cursor = encode_cursor(rows[-1].created_at, rows[-1].id) if has_more and rows else None
-    return Page(items=[run_out(r) for r in rows], next_cursor=next_cursor)
+    if rows:
+        next_cursor = encode_cursor(rows[-1][0].created_at, rows[-1][0].id) if has_more else None
+    else:
+        next_cursor = None
+    return Page(
+        items=[run_out(r, wf_name, vn or 0) for r, wf_name, vn in rows],
+        next_cursor=next_cursor,
+    )
 
 
 @router.get("/runs/health/summary", response_model=HealthSummaryOut)
@@ -133,7 +143,12 @@ async def get_run(
 ) -> RunDetailOut:
     run = await get_visible_run_or_404(db, run_id)
     version = await db.get(WorkflowVersion, run.workflow_version_id)
-    base = run_out(run)
+    workflow = await db.get(Workflow, run.workflow_id)
+    base = run_out(
+        run,
+        workflow_name=workflow.name if workflow else "",
+        version_number=version.version_number if version else 0,
+    )
     dag_definition = version.dag_definition if version else {}
     return RunDetailOut(**base.model_dump(), dag_definition=dag_definition)
 

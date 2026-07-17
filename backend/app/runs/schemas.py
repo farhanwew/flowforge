@@ -33,6 +33,7 @@ class ExecutionLogOut(BaseModel):
     step_key: str
     level: str
     message: str
+    metadata: dict | None = None
 
 
 class HealthSummaryOut(BaseModel):

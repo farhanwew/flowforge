@@ -7,6 +7,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ErrorState, errorMessage } from "@/components/ErrorState";
 import { RunLogsSheet } from "@/components/RunLogsSheet";
+import { RunStepsSheet } from "@/components/RunStepsSheet";
 import { StatusBadge } from "@/components/StatusBadge";
 import { useRuns } from "@/hooks/useRuns";
 
@@ -16,6 +17,7 @@ export function RunHistoryPage() {
   const [statusFilter, setStatusFilter] = useState<(typeof STATUS_TABS)[number]>("all");
   const [cursor, setCursor] = useState<string | undefined>(undefined);
   const [logsRunId, setLogsRunId] = useState<string | null>(null);
+  const [stepsRunId, setStepsRunId] = useState<string | null>(null);
 
   const runs = useRuns({
     status: statusFilter === "all" ? undefined : statusFilter,
@@ -51,16 +53,30 @@ export function RunHistoryPage() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Run</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Trigger</TableHead>
-                <TableHead>Started</TableHead>
+              <TableHead>Workflow</TableHead>
+              <TableHead>Run</TableHead>
+              <TableHead>Status</TableHead>
+              <TableHead>Trigger</TableHead>
+              <TableHead>Started</TableHead>
                 <TableHead />
               </TableRow>
             </TableHeader>
             <TableBody>
               {runs.data.items.map((run) => (
                 <TableRow key={run.id}>
+                  <TableCell>
+                    <Link
+                      to={`/workflows/${run.workflow_id}`}
+                      className="text-sm hover:underline"
+                    >
+                      {run.workflow_name}
+                    </Link>
+                    {run.version_number > 0 && (
+                      <span className="ml-1 text-xs text-muted-foreground">
+                        v{run.version_number}
+                      </span>
+                    )}
+                  </TableCell>
                   <TableCell>
                     <Link to={`/runs/${run.id}`} className="font-mono text-xs hover:underline">
                       {run.id.slice(0, 8)}
@@ -73,7 +89,10 @@ export function RunHistoryPage() {
                   <TableCell className="text-muted-foreground">
                     {run.started_at ? new Date(run.started_at).toLocaleString() : "--"}
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="flex gap-1">
+                    <Button variant="ghost" size="sm" onClick={() => setStepsRunId(run.id)}>
+                      Steps
+                    </Button>
                     <Button variant="ghost" size="sm" onClick={() => setLogsRunId(run.id)}>
                       Logs
                     </Button>
@@ -82,7 +101,7 @@ export function RunHistoryPage() {
               ))}
               {runs.data.items.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={5} className="text-center text-muted-foreground">
+                  <TableCell colSpan={6} className="text-center text-muted-foreground">
                     No runs match this filter.
                   </TableCell>
                 </TableRow>
@@ -105,6 +124,14 @@ export function RunHistoryPage() {
           runId={logsRunId}
           open={logsRunId !== null}
           onOpenChange={(open) => !open && setLogsRunId(null)}
+        />
+      )}
+
+      {stepsRunId && (
+        <RunStepsSheet
+          runId={stepsRunId}
+          open={stepsRunId !== null}
+          onOpenChange={(open) => !open && setStepsRunId(null)}
         />
       )}
     </div>

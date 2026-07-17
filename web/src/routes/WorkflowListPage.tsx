@@ -29,6 +29,7 @@ export function WorkflowListPage() {
             <TableRow>
               <TableHead>Name</TableHead>
               <TableHead>Status</TableHead>
+              <TableHead>Created by</TableHead>
               <TableHead>Updated</TableHead>
             </TableRow>
           </TableHeader>
@@ -45,6 +46,7 @@ export function WorkflowListPage() {
                     {wf.is_active ? "Active" : "Inactive"}
                   </Badge>
                 </TableCell>
+                <TableCell className="text-muted-foreground">{wf.created_by_email}</TableCell>
                 <TableCell className="text-muted-foreground">
                   {new Date(wf.updated_at).toLocaleString()}
                 </TableCell>
@@ -52,7 +54,7 @@ export function WorkflowListPage() {
             ))}
             {data.items.length === 0 && (
               <TableRow>
-                <TableCell colSpan={3} className="text-center text-muted-foreground">
+                <TableCell colSpan={4} className="text-center text-muted-foreground">
                   No workflows yet.
                 </TableCell>
               </TableRow>

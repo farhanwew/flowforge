@@ -1,9 +1,10 @@
-import { ChevronDown, ChevronRight, Clock, Code2, GitBranch, Globe, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, Globe, Trash2 } from "lucide-react";
 import { useState } from "react";
 
 import { AddStepPopoverButton } from "@/components/AddStepPopoverButton";
 import type { BuilderStep } from "@/lib/builder-state";
 import { ROOT_ANCHOR_ID } from "@/lib/builder-state";
+import { STEP_TYPE_ICON } from "@/lib/step-icons";
 import { cn } from "@/lib/utils";
 import type { TriggerConfig } from "@/lib/trigger-config";
 
@@ -11,13 +12,6 @@ const TRIGGER_LABEL: Record<TriggerConfig["type"], string> = {
   manual: "Manual",
   schedule: "Schedule",
   webhook: "Webhook",
-};
-
-const STEP_ICON: Record<string, typeof Globe> = {
-  http: Globe,
-  delay: Clock,
-  script: Code2,
-  conditional: GitBranch,
 };
 
 /** A short, honest one-line summary of what this step does -- shown muted,
@@ -81,7 +75,7 @@ function StepRow({
   onDelete: BuilderStepListProps["onDelete"];
   onSelect: BuilderStepListProps["onSelect"];
 }) {
-  const Icon = STEP_ICON[step.type] ?? Globe;
+  const Icon = STEP_TYPE_ICON[step.type] ?? Globe;
   const summary = stepSummary(step);
 
   return (

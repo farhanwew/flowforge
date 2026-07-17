@@ -1,7 +1,12 @@
+import { Link } from "react-router-dom";
+
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ErrorState, errorMessage } from "@/components/ErrorState";
+import { StatusBadge } from "@/components/StatusBadge";
 import { useHealthSummary } from "@/hooks/useHealthSummary";
+import { useRuns } from "@/hooks/useRuns";
 
 function StatTile({ label, value }: { label: string; value: string }) {
   return (
@@ -16,6 +21,10 @@ function StatTile({ label, value }: { label: string; value: string }) {
 
 export function HealthPanelPage() {
   const { data, isLoading, isError, error } = useHealthSummary();
+  // Prompts/08-workflow-completeness.md item 7: a monitoring page pairing
+  // aggregate stats with no recent-activity view was an odd gap -- reuses
+  // the existing useRuns hook, no new endpoint.
+  const recentRuns = useRuns({ limit: 8 });
 
   return (
     <div className="space-y-4">
@@ -45,6 +54,53 @@ export function HealthPanelPage() {
           />
         </div>
       )}
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-sm">Recent runs</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {recentRuns.isLoading && <Skeleton className="h-32 w-full" />}
+          {recentRuns.isError && <ErrorState message={errorMessage(recentRuns.error)} />}
+          {recentRuns.data && (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Run</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Trigger</TableHead>
+                  <TableHead>Started</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {recentRuns.data.items.map((run) => (
+                  <TableRow key={run.id}>
+                    <TableCell>
+                      <Link to={`/runs/${run.id}`} className="font-mono text-xs hover:underline">
+                        {run.id.slice(0, 8)}
+                      </Link>
+                    </TableCell>
+                    <TableCell>
+                      <StatusBadge status={run.status} />
+                    </TableCell>
+                    <TableCell className="capitalize">{run.trigger_type}</TableCell>
+                    <TableCell className="text-muted-foreground">
+                      {run.started_at ? new Date(run.started_at).toLocaleString() : "--"}
+                    </TableCell>
+                  </TableRow>
+                ))}
+                {recentRuns.data.items.length === 0 && (
+                  <TableRow>
+                    <TableCell colSpan={4} className="text-center text-muted-foreground">
+                      No runs yet.
+                    </TableCell>
+                  </TableRow>
+                )}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
     </div>
   );
 }

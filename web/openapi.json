@@ -147,6 +147,121 @@
         ]
       }
     },
+    "/api/users": {
+      "get": {
+        "tags": [
+          "users"
+        ],
+        "summary": "List Users",
+        "operationId": "list_users_api_users_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/UserOut"
+                  },
+                  "type": "array",
+                  "title": "Response List Users Api Users Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Create User",
+        "operationId": "create_user_api_users_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateUserRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/users/{user_id}": {
+      "delete": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Delete User",
+        "operationId": "delete_user_api_users__user_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "User Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workflows": {
       "post": {
         "tags": [
@@ -1495,6 +1610,32 @@
   },
   "components": {
     "schemas": {
+      "CreateUserRequest": {
+        "properties": {
+          "email": {
+            "type": "string",
+            "maxLength": 320,
+            "minLength": 1,
+            "title": "Email"
+          },
+          "password": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Password"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role",
+            "default": "editor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "email",
+          "password"
+        ],
+        "title": "CreateUserRequest"
+      },
       "ExecutionLogOut": {
         "properties": {
           "id": {
@@ -1517,6 +1658,18 @@
           "message": {
             "type": "string",
             "title": "Message"
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata"
           }
         },
         "type": "object",
@@ -1803,6 +1956,15 @@
         ],
         "title": "RefreshRequest"
       },
+      "Role": {
+        "type": "string",
+        "enum": [
+          "admin",
+          "editor",
+          "viewer"
+        ],
+        "title": "Role"
+      },
       "RollbackRequest": {
         "properties": {
           "target_version": {
@@ -1878,6 +2040,16 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "workflow_name": {
+            "type": "string",
+            "title": "Workflow Name",
+            "default": ""
+          },
+          "version_number": {
+            "type": "integer",
+            "title": "Version Number",
+            "default": 0
           },
           "dag_definition": {
             "additionalProperties": true,
@@ -1962,6 +2134,16 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "workflow_name": {
+            "type": "string",
+            "title": "Workflow Name",
+            "default": ""
+          },
+          "version_number": {
+            "type": "integer",
+            "title": "Version Number",
+            "default": 0
           }
         },
         "type": "object",
@@ -2227,6 +2409,35 @@
         ],
         "title": "TriggerType"
       },
+      "UserOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "email": {
+            "type": "string",
+            "title": "Email"
+          },
+          "role": {
+            "type": "string",
+            "title": "Role"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "email",
+          "role",
+          "created_at"
+        ],
+        "title": "UserOut"
+      },
       "ValidationError": {
         "properties": {
           "loc": {
@@ -2367,6 +2578,25 @@
             "type": "string",
             "format": "date-time",
             "title": "Updated At"
+          },
+          "created_by": {
+            "type": "string",
+            "title": "Created By"
+          },
+          "created_by_email": {
+            "type": "string",
+            "title": "Created By Email"
+          },
+          "webhook_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Webhook Token"
           }
         },
         "type": "object",
@@ -2378,7 +2608,10 @@
           "lock_version",
           "is_active",
           "created_at",
-          "updated_at"
+          "updated_at",
+          "created_by",
+          "created_by_email",
+          "webhook_token"
         ],
         "title": "WorkflowOut"
       },
@@ -2451,6 +2684,10 @@
             "type": "string",
             "title": "Created By"
           },
+          "created_by_email": {
+            "type": "string",
+            "title": "Created By Email"
+          },
           "source_version_id": {
             "anyOf": [
               {
@@ -2474,6 +2711,7 @@
           "version_number",
           "dag_definition",
           "created_by",
+          "created_by_email",
           "source_version_id",
           "created_at"
         ],

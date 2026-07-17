@@ -28,32 +28,161 @@ _STEP_STATUS_MAP = {
     "timed_out": StepStatus.TIMED_OUT,
 }
 
+# error/timed_out steps log at ERROR; everything else (succeeded, skipped --
+# a conditional branch not taken, or cancelled by a sibling's failure, is
+# routine, not a problem) logs at INFO. See app/models/execution_log.py.
+_LOG_LEVEL_MAP = {
+    "succeeded": "info",
+    "skipped": "info",
+    "failed": "error",
+    "timed_out": "error",
+}
+
+
+def _truncate(s: str, max_len: int) -> str:
+    if len(s) <= max_len:
+        return s
+    return s[:max_len] + "..."
+
+
+async def _write_log(
+    tenant_id: uuid.UUID, run_id: uuid.UUID, step_key: str | None,
+    level: str, message: str, metadata: dict | None = None,
+) -> None:
+    metadata_json = json.dumps(metadata) if metadata else None
+    async with tenant_scoped_session(tenant_id) as session:
+        await session.execute(
+            text(
+                """
+                INSERT INTO execution_logs (id, ts, tenant_id, run_id, step_key, level,
+                    message, metadata)
+                VALUES (gen_random_uuid(), now(), :tenant_id, :run_id, :step_key, :level,
+                    :message, CAST(:metadata AS jsonb))
+                """
+            ),
+            {
+                "tenant_id": str(tenant_id),
+                "run_id": str(run_id),
+                "step_key": step_key or "",
+                "level": level,
+                "message": message,
+                "metadata": metadata_json,
+            },
+        )
+
+
+def _step_start_message(step_id: str, stype: str, config: dict) -> str:
+    if stype == "http":
+        method = config.get("method", "GET")
+        url = config.get("url", "")
+        short_url = url[:80] + ("..." if len(url) > 80 else "")
+        return f"HTTP {method} {short_url}"
+    if stype == "delay":
+        ms = config.get("duration_ms", 0)
+        return f"delay {ms}ms"
+    if stype == "conditional":
+        expr = config.get("expression", "")
+        short_expr = expr[:60] + ("..." if len(expr) > 60 else "")
+        return f"if {short_expr}" if short_expr else "conditional"
+    if stype == "script":
+        expr = config.get("expression", "")
+        short_expr = expr[:60] + ("..." if len(expr) > 60 else "")
+        return f"script: {short_expr}" if short_expr else "script"
+    return f"{stype}"
+
+
+def _step_result_message(
+    step_id: str, stype: str, result: StepResult,
+) -> tuple[str, dict]:
+    metadata: dict[str, object] = {}
+    output = result.output
+
+    if output:
+        preview = _truncate(json.dumps(output), 500)
+        metadata["output_preview"] = preview
+
+    if output and stype == "http" and "status_code" in output:
+        sc = output["status_code"]
+        dur = output.get("duration_ms", "?")
+        metadata["status_code"] = sc
+        metadata["duration_ms"] = output.get("duration_ms")
+        metadata["content_type"] = output.get("content_type")
+        metadata["response_size"] = output.get("response_size")
+        return f"HTTP response received\nStatus: {sc}\nDuration: {dur} ms", metadata
+
+    if output and stype == "delay" and "duration_ms" in output:
+        metadata["duration_ms"] = output["duration_ms"]
+        return f"waited {output['duration_ms']}ms", metadata
+
+    if output and stype == "conditional" and "branch" in output:
+        branch = output["branch"]
+        value = output.get("value")
+        metadata["branch"] = branch
+        metadata["value"] = value
+        return f"Condition evaluated\nResult: {branch} ({value})", metadata
+
+    if output and stype == "script" and "result" in output:
+        metadata["result"] = output["result"]
+        return f"result: {output['result']}", metadata
+
+    if result.status == "skipped":
+        return f"skipped: {result.error}", metadata
+
+    return f"{stype} {result.status}", metadata
+
 
 async def execute_claimed_run(run_id: uuid.UUID) -> None:
     tenant_id, dag_definition = await _load_run_and_dag(run_id)
     dag = parse_and_validate(dag_definition)
 
+    step_infos = {
+        s.id: {"type": s.type, "config": s.config}
+        for s in dag.steps
+    }
+
     await _seed_pending_steps(tenant_id, run_id, dag.steps)
 
+    await _write_log(
+        tenant_id, run_id, None, "info",
+        "Workflow started",
+        {"event": "run_started", "step_count": len(dag.steps)},
+    )
+
+    async def on_step_start(step_id: str) -> None:
+        info = step_infos.get(step_id, {})
+        await _persist_step_start(tenant_id, run_id, step_id, info)
+
     async def on_step_result(step_id: str, result: StepResult) -> None:
-        await _persist_step_result(tenant_id, run_id, step_id, result)
+        info = step_infos.get(step_id, {})
+        await _persist_step_result(tenant_id, run_id, step_id, result, info)
 
     final_status = RunStatus.SUCCEEDED
     error_message: str | None = None
     try:
-        results = await execute_dag(dag, on_step_result=on_step_result)
+        results = await execute_dag(
+            dag, on_step_result=on_step_result, on_step_start=on_step_start
+        )
         if any(r.status in ("failed", "timed_out") for r in results.values()):
             final_status = RunStatus.FAILED
             error_message = "one or more steps failed"
     except WorkflowTimeoutError as e:
         final_status = RunStatus.TIMED_OUT
         error_message = str(e)
-    except Exception as e:  # noqa: BLE001 — an unexpected engine bug must still
-        # finalize the run rather than leave it stuck 'running' forever.
+    except Exception as e:
         final_status = RunStatus.FAILED
         error_message = f"unexpected engine error: {e}"
 
     await _finalize_run(run_id, final_status, error_message)
+    await _write_log(
+        tenant_id, run_id, None,
+        "info" if final_status == RunStatus.SUCCEEDED else "error",
+        f"Workflow {final_status.value}",
+        {
+            "event": "run_finished",
+            "status": final_status.value,
+            "error": error_message or None,
+        },
+    )
 
 
 async def _load_run_and_dag(run_id: uuid.UUID) -> tuple[uuid.UUID, dict]:
@@ -94,9 +223,41 @@ async def _seed_pending_steps(tenant_id: uuid.UUID, run_id: uuid.UUID, steps: li
             )
 
 
-async def _persist_step_result(
-    tenant_id: uuid.UUID, run_id: uuid.UUID, step_id: str, result: StepResult
+async def _persist_step_start(
+    tenant_id: uuid.UUID, run_id: uuid.UUID, step_id: str, step_info: dict
 ) -> None:
+    stype = step_info.get("type", "unknown")
+    async with tenant_scoped_session(tenant_id) as session:
+        await session.execute(
+            text(
+                """
+                UPDATE run_steps SET status = 'running', started_at = now()
+                WHERE run_id = :run_id AND step_key = :step_key
+                """
+            ),
+            {"run_id": str(run_id), "step_key": step_id},
+        )
+        await session.execute(
+            text("SELECT pg_notify(:channel, :payload)"),
+            {
+                "channel": f"run_{run_id.hex}",
+                "payload": json.dumps(
+                    {"run_id": str(run_id), "step_key": step_id, "status": "running"}
+                ),
+            },
+        )
+    await _write_log(
+        tenant_id, run_id, step_id, "info",
+        _step_start_message(step_id, stype, step_info.get("config", {})),
+        {"event": "step_started", "step_type": stype},
+    )
+
+
+async def _persist_step_result(
+    tenant_id: uuid.UUID, run_id: uuid.UUID, step_id: str,
+    result: StepResult, step_info: dict,
+) -> None:
+    stype = step_info.get("type", "unknown")
     status = _STEP_STATUS_MAP[result.status]
     output_json = json.dumps(result.output) if result.output is not None else None
     async with tenant_scoped_session(tenant_id) as session:
@@ -136,6 +297,18 @@ async def _persist_step_result(
                     {"run_id": str(run_id), "step_key": step_id, "status": status.value}
                 ),
             },
+        )
+        # execution_logs: two rows per step (started via _persist_step_start,
+        # completed here) + structured metadata from step output.
+        message, metadata = _step_result_message(step_id, stype, result)
+        if result.error:
+            metadata["error"] = result.error
+        if result.attempts > 1:
+            metadata["attempts"] = result.attempts
+
+        await _write_log(
+            tenant_id, run_id, step_id, _LOG_LEVEL_MAP[result.status],
+            message, metadata,
         )
 
 
