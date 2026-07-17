@@ -799,6 +799,57 @@
         }
       }
     },
+    "/api/workflows/{workflow_id}/versions/{version_number}": {
+      "delete": {
+        "tags": [
+          "workflows"
+        ],
+        "summary": "Delete Version",
+        "description": "Only ever deletable if it's (a) not the current version -- a\nworkflow always needs a live definition to trigger -- and (b) never\nreferenced by any Run. (b) isn't just a style preference: `runs.\nworkflow_version_id` has `ondelete=\"RESTRICT\"` (see app/models/run.py),\nso the DB would reject the DELETE outright for a version any run has\never pointed at -- checking first turns that into a clear 409 instead\nof a raw integrity-error 500. Versions themselves are otherwise\nimmutable (see \"Versioning is copy-forward...\" in docs/workflow-crud.md)\n-- this is the one exception, and only for rows nothing depends on.",
+        "operationId": "delete_version_api_workflows__workflow_id__versions__version_number__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workflow_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Workflow Id"
+            }
+          },
+          {
+            "name": "version_number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Version Number"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workflows/{workflow_id}/rollback": {
       "post": {
         "tags": [
@@ -2790,6 +2841,10 @@
           "has_active_schedule": {
             "type": "boolean",
             "title": "Has Active Schedule"
+          },
+          "has_paused_schedule": {
+            "type": "boolean",
+            "title": "Has Paused Schedule"
           }
         },
         "type": "object",
@@ -2805,7 +2860,8 @@
           "created_by",
           "created_by_email",
           "webhook_token",
-          "has_active_schedule"
+          "has_active_schedule",
+          "has_paused_schedule"
         ],
         "title": "WorkflowOut"
       },
@@ -2851,6 +2907,17 @@
               }
             ],
             "title": "Dag Definition"
+          },
+          "is_active": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Active"
           }
         },
         "type": "object",

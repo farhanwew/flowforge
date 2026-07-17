@@ -98,14 +98,11 @@ export function useToggleSchedule() {
       if (error) throw error;
       return data;
     },
-    // workflowId travels through mutate() variables (not a hook-level arg)
-    // so a single instance can toggle schedules across different
-    // workflows -- needed by the health panel's tenant-wide upcoming list,
-    // where each row belongs to a different workflow.
     onSuccess: (_data, variables) => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.schedules(variables.workflowId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.nextFire(variables.workflowId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.upcomingSchedules() });
+      void queryClient.invalidateQueries({ queryKey: ["workflows"], exact: false });
     },
   });
 }

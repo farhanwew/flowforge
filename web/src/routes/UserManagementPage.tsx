@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import {
   Dialog,
   DialogContent,
@@ -44,6 +45,11 @@ export function UserManagementPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [newRole, setNewRole] = useState<"editor" | "viewer">("editor");
+  const [deleteUserId, setDeleteUserId] = useState<string | null>(null);
+
+  const deleteEmail = deleteUserId
+    ? users.data?.find((u) => u.id === deleteUserId)?.email ?? ""
+    : "";
 
   if (role !== "admin") return null;
 
@@ -95,7 +101,7 @@ export function UserManagementPage() {
                       <Button
                         variant="ghost"
                         size="icon-xs"
-                        onClick={() => deleteUser.mutate(user.id)}
+                        onClick={() => setDeleteUserId(user.id)}
                         disabled={deleteUser.isPending}
                         aria-label={`Delete user ${user.email}`}
                         className="text-red-500 hover:text-red-700"
@@ -167,6 +173,19 @@ export function UserManagementPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <ConfirmDialog
+        open={deleteUserId !== null}
+        onOpenChange={(open) => !open && setDeleteUserId(null)}
+        title="Delete user"
+        message={`Delete ${deleteEmail}? This cannot be undone.`}
+        confirmLabel="Delete"
+        variant="destructive"
+        onConfirm={() => {
+          if (deleteUserId) deleteUser.mutate(deleteUserId);
+          setDeleteUserId(null);
+        }}
+        loading={deleteUser.isPending}
+      />
     </div>
   );
 }

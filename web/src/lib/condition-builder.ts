@@ -1,8 +1,7 @@
 // Pure condition-row <-> expression-string compiler for the conditional
 // step's structured builder UI. Compiles to/from the EXISTING single
 // `expression: string` field on ConditionalConfig -- no backend/schema
-// change (see Prompts/10-trigger-ux.md). Same pattern as dag-validate.ts:
-// no network, directly unit-testable.
+// change. Same pattern as dag-validate.ts: no network, directly unit-testable.
 //
 // Multiple rows are AND-joined. Each row's compiled shape is intentionally
 // exact/uniform so expressionToRows can reliably parse it back when
@@ -19,7 +18,15 @@ export type ConditionOperator =
   | "is"
   | "is_not"
   | "is_empty"
-  | "is_not_empty";
+  | "is_not_empty"
+  | "greater_than"
+  | "less_than"
+  | "is_true"
+  | "is_false"
+  | "is_null"
+  | "is_not_null"
+  | "has_items"
+  | "has_no_items";
 
 export interface ConditionRow {
   reference: string;
@@ -36,10 +43,23 @@ export const OPERATOR_LABELS: Record<ConditionOperator, string> = {
   is_not: "is not",
   is_empty: "is empty",
   is_not_empty: "is not empty",
+  greater_than: "> (greater than)",
+  less_than: "< (less than)",
+  is_true: "is true",
+  is_false: "is false",
+  is_null: "is null",
+  is_not_null: "is not null",
+  has_items: "has items (len > 0)",
+  has_no_items: "has no items (len == 0)",
 };
 
 /** Operators whose row doesn't need a value input (disabled in the UI). */
-export const VALUELESS_OPERATORS = new Set<ConditionOperator>(["is_empty", "is_not_empty"]);
+export const VALUELESS_OPERATORS = new Set<ConditionOperator>([
+  "is_empty", "is_not_empty",
+  "is_true", "is_false",
+  "is_null", "is_not_null",
+  "has_items", "has_no_items",
+]);
 
 export function emptyRow(reference = ""): ConditionRow {
   return { reference, operator: "is", value: "" };
@@ -73,6 +93,22 @@ function rowToExpression(row: ConditionRow): string {
       return `(${ref} == "")`;
     case "is_not_empty":
       return `(${ref} != "")`;
+    case "greater_than":
+      return `(${ref} > ${formatLiteral(row.value)})`;
+    case "less_than":
+      return `(${ref} < ${formatLiteral(row.value)})`;
+    case "is_true":
+      return `(${ref} == True)`;
+    case "is_false":
+      return `(${ref} == False)`;
+    case "is_null":
+      return `(${ref} is None)`;
+    case "is_not_null":
+      return `(${ref} is not None)`;
+    case "has_items":
+      return `(len(${ref}) > 0)`;
+    case "has_no_items":
+      return `(len(${ref}) == 0)`;
   }
 }
 
@@ -80,10 +116,10 @@ export function rowsToExpression(rows: ConditionRow[]): string {
   return rows.map(rowToExpression).join(" and ");
 }
 
-const REF = String.raw`[\w.]+`;
+const REF = String.raw`[\w.\[\]"]+`;
 
 function parseLiteral(raw: string): string | null {
-  if (raw === "true" || raw === "false") return raw;
+  if (raw === "true" || raw === "false" || raw === "True" || raw === "False" || raw === "None") return raw;
   if (/^-?\d+(\.\d+)?$/.test(raw)) return raw;
   const quoted = /^"((?:[^"\\]|\\.)*)"$/.exec(raw);
   if (quoted) {
@@ -99,8 +135,16 @@ function parseLiteral(raw: string): string | null {
 const ROW_PATTERNS: { operator: ConditionOperator; re: RegExp; order: "value-ref" | "ref-value" | "ref-only" }[] = [
   { operator: "is_empty", re: new RegExp(`^(${REF}) == ""$`), order: "ref-only" },
   { operator: "is_not_empty", re: new RegExp(`^(${REF}) != ""$`), order: "ref-only" },
+  { operator: "is_true", re: new RegExp(`^(${REF}) == True$`), order: "ref-only" },
+  { operator: "is_false", re: new RegExp(`^(${REF}) == False$`), order: "ref-only" },
+  { operator: "is_null", re: new RegExp(`^(${REF}) is None$`), order: "ref-only" },
+  { operator: "is_not_null", re: new RegExp(`^(${REF}) is not None$`), order: "ref-only" },
+  { operator: "has_items", re: new RegExp(`^len\\((${REF})\\) > 0$`), order: "ref-only" },
+  { operator: "has_no_items", re: new RegExp(`^len\\((${REF})\\) == 0$`), order: "ref-only" },
   { operator: "starts_with", re: new RegExp(`^(${REF})\\.startswith\\((.+)\\)$`), order: "ref-value" },
   { operator: "ends_with", re: new RegExp(`^(${REF})\\.endswith\\((.+)\\)$`), order: "ref-value" },
+  { operator: "greater_than", re: new RegExp(`^(${REF}) > (.+)$`), order: "ref-value" },
+  { operator: "less_than", re: new RegExp(`^(${REF}) < (.+)$`), order: "ref-value" },
   { operator: "contains", re: new RegExp(`^(.+) in (${REF})$`), order: "value-ref" },
   { operator: "not_contains", re: new RegExp(`^(.+) not in (${REF})$`), order: "value-ref" },
   { operator: "is", re: new RegExp(`^(${REF}) == (.+)$`), order: "ref-value" },
@@ -132,21 +176,10 @@ export type ParsedExpression =
   | { mode: "rows"; rows: ConditionRow[] }
   | { mode: "raw"; expression: string };
 
-/** Best-effort reverse parse -- splits on top-level " and " (only valid
- * because the compiler always wraps every row in its own parens, so " and "
- * never appears inside a row's own text) and tries to match each fragment
- * against a known row shape. Any fragment that doesn't match -- or an
- * expression with no fragments at all (empty string) -- falls back to
- * "raw" mode showing the whole original string in one freeform field,
- * never silently dropping or misrepresenting a hand-written expression. */
 export function expressionToRows(expression: string): ParsedExpression {
   const trimmed = expression.trim();
   if (!trimmed) return { mode: "rows", rows: [] };
 
-  // split on ") and (" -- each split consumes both the closing paren of the
-  // fragment before it and the opening paren of the fragment after, so
-  // every fragment except the first is missing its "(" and every fragment
-  // except the last is missing its ")"; add them back below.
   const fragments = trimmed.split(/\)\s+and\s+\(/);
   const rows: ConditionRow[] = [];
   for (let i = 0; i < fragments.length; i++) {

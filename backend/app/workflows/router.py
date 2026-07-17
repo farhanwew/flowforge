@@ -24,8 +24,8 @@ from app.workflows.cursor import InvalidCursorError, decode_cursor, encode_curso
 from app.workflows.dag_diff import dag_changed
 from app.workflows.enqueue import WorkflowNotTriggerableError, enqueue_run
 from app.workflows.lookups import (
-    get_active_schedule_flags,
     get_active_workflow_or_404,
+    get_schedule_status_flags,
     get_user_emails,
 )
 from app.workflows.rate_limit import rate_limit
@@ -122,10 +122,16 @@ async def list_workflows(
     rows = rows[:limit]
     next_cursor = encode_cursor(rows[-1].created_at, rows[-1].id) if has_more and rows else None
     emails = await get_user_emails(db, {w.created_by for w in rows})
-    schedule_flags = await get_active_schedule_flags(db, {w.id for w in rows})
+    active_flags, paused_flags = await get_schedule_status_flags(db, {w.id for w in rows})
     return Page(
         items=[
-            workflow_out(w, emails[w.created_by], schedule_flags.get(w.id, False)) for w in rows
+            workflow_out(
+                w,
+                emails[w.created_by],
+                active_flags.get(w.id, False),
+                paused_flags.get(w.id, False),
+            )
+            for w in rows
         ],
         next_cursor=next_cursor,
     )
@@ -139,9 +145,10 @@ async def get_workflow(
 ) -> WorkflowOut:
     workflow = await get_active_workflow_or_404(db, workflow_id)
     emails = await get_user_emails(db, {workflow.created_by})
-    schedule_flags = await get_active_schedule_flags(db, {workflow.id})
-    has_schedule = schedule_flags.get(workflow.id, False)
-    return workflow_out(workflow, emails[workflow.created_by], has_schedule)
+    active_flags, paused_flags = await get_schedule_status_flags(db, {workflow.id})
+    has_schedule = active_flags.get(workflow.id, False)
+    has_paused = paused_flags.get(workflow.id, False)
+    return workflow_out(workflow, emails[workflow.created_by], has_schedule, has_paused)
 
 
 @router.post(
@@ -190,6 +197,8 @@ async def patch_workflow(
         workflow.name = body.name
     if body.description is not None:
         workflow.description = body.description
+    if body.is_active is not None:
+        workflow.is_active = body.is_active
 
     if body.dag_definition is not None:
         try:
@@ -225,9 +234,10 @@ async def patch_workflow(
 
     await db.refresh(workflow)
     emails = await get_user_emails(db, {workflow.created_by})
-    schedule_flags = await get_active_schedule_flags(db, {workflow.id})
-    has_schedule = schedule_flags.get(workflow.id, False)
-    return workflow_out(workflow, emails[workflow.created_by], has_schedule)
+    active_flags, paused_flags = await get_schedule_status_flags(db, {workflow.id})
+    has_schedule = active_flags.get(workflow.id, False)
+    has_paused = paused_flags.get(workflow.id, False)
+    return workflow_out(workflow, emails[workflow.created_by], has_schedule, has_paused)
 
 
 @router.delete("/workflows/{workflow_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -270,6 +280,54 @@ async def list_versions(
     )
 
 
+@router.delete(
+    "/workflows/{workflow_id}/versions/{version_number}", status_code=status.HTTP_204_NO_CONTENT
+)
+async def delete_version(
+    workflow_id: uuid.UUID,
+    version_number: int,
+    principal: Principal = Depends(require(Permission.WORKFLOW_WRITE)),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> None:
+    """Only ever deletable if it's (a) not the current version -- a
+    workflow always needs a live definition to trigger -- and (b) never
+    referenced by any Run. (b) isn't just a style preference: `runs.
+    workflow_version_id` has `ondelete="RESTRICT"` (see app/models/run.py),
+    so the DB would reject the DELETE outright for a version any run has
+    ever pointed at -- checking first turns that into a clear 409 instead
+    of a raw integrity-error 500. Versions themselves are otherwise
+    immutable (see "Versioning is copy-forward..." in docs/workflow-crud.md)
+    -- this is the one exception, and only for rows nothing depends on."""
+    workflow = await get_active_workflow_or_404(db, workflow_id)
+
+    target = await db.scalar(
+        select(WorkflowVersion).where(
+            WorkflowVersion.workflow_id == workflow_id,
+            WorkflowVersion.version_number == version_number,
+        )
+    )
+    if target is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="version not found")
+
+    if target.id == workflow.current_version_id:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail="cannot delete the current version -- roll back to another version first",
+        )
+
+    run_count = await db.scalar(
+        select(func.count()).select_from(Run).where(Run.workflow_version_id == target.id)
+    )
+    if run_count:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail=f"cannot delete: {run_count} run(s) reference this version",
+        )
+
+    await db.delete(target)
+    await db.flush()
+
+
 @router.post("/workflows/{workflow_id}/rollback", response_model=WorkflowOut)
 async def rollback_workflow(
     workflow_id: uuid.UUID,
@@ -288,17 +346,18 @@ async def rollback_workflow(
     if target is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="target version not found")
 
-    new_version = WorkflowVersion(
-        tenant_id=principal.tenant_id,
-        workflow_id=workflow.id,
-        version_number=await _next_version_number(db, workflow.id),
-        dag_definition=target.dag_definition,
-        created_by=principal.user_id,
-        source_version_id=target.id,
-    )
-    db.add(new_version)
-    await db.flush()
-    workflow.current_version_id = new_version.id
+    # Rollback repoints current_version_id directly at the target version
+    # -- it does NOT mint a new version row. Versions themselves stay
+    # immutable either way (nothing here ever mutates a WorkflowVersion's
+    # dag_definition), and every Run keeps pointing at the exact version it
+    # actually executed via its own workflow_version_id, regardless of
+    # where current_version_id points now -- so this is safe: no run's
+    # history becomes inaccurate just because "current" moved backward.
+    # (Previously this copy-forwarded the target's content into a brand
+    # new version, git-revert style; changed after user feedback that
+    # "roll back to v1" should mean the version list's current pointer
+    # actually becomes v1, not a new v3 that happens to match it.)
+    workflow.current_version_id = target.id
 
     try:
         await db.flush()
@@ -309,9 +368,10 @@ async def rollback_workflow(
 
     await db.refresh(workflow)
     emails = await get_user_emails(db, {workflow.created_by})
-    schedule_flags = await get_active_schedule_flags(db, {workflow.id})
-    has_schedule = schedule_flags.get(workflow.id, False)
-    return workflow_out(workflow, emails[workflow.created_by], has_schedule)
+    active_flags, paused_flags = await get_schedule_status_flags(db, {workflow.id})
+    has_schedule = active_flags.get(workflow.id, False)
+    has_paused = paused_flags.get(workflow.id, False)
+    return workflow_out(workflow, emails[workflow.created_by], has_schedule, has_paused)
 
 
 @router.get("/workflows/{workflow_id}/runs", response_model=Page[RunOut])

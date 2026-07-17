@@ -66,53 +66,6 @@ export function HealthPanelPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-sm">Recent runs</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {recentRuns.isLoading && <Skeleton className="h-32 w-full" />}
-          {recentRuns.isError && <ErrorState message={errorMessage(recentRuns.error)} />}
-          {recentRuns.data && (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Run</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Trigger</TableHead>
-                  <TableHead>Started</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {recentRuns.data.items.map((run) => (
-                  <TableRow key={run.id}>
-                    <TableCell>
-                      <Link to={`/runs/${run.id}`} className="font-mono text-xs hover:underline">
-                        {run.id.slice(0, 8)}
-                      </Link>
-                    </TableCell>
-                    <TableCell>
-                      <StatusBadge status={run.status} />
-                    </TableCell>
-                    <TableCell className="capitalize">{run.trigger_type}</TableCell>
-                    <TableCell className="text-muted-foreground">
-                      {run.started_at ? new Date(run.started_at).toLocaleString() : "--"}
-                    </TableCell>
-                  </TableRow>
-                ))}
-                {recentRuns.data.items.length === 0 && (
-                  <TableRow>
-                    <TableCell colSpan={4} className="text-center text-muted-foreground">
-                      No runs yet.
-                    </TableCell>
-                  </TableRow>
-                )}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
           <CardTitle className="text-sm">Upcoming schedules</CardTitle>
         </CardHeader>
         <CardContent>
@@ -182,6 +135,53 @@ export function HealthPanelPage() {
                       className="text-center text-muted-foreground"
                     >
                       No active schedules.
+                    </TableCell>
+                  </TableRow>
+                )}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-sm">Recent runs</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {recentRuns.isLoading && <Skeleton className="h-32 w-full" />}
+          {recentRuns.isError && <ErrorState message={errorMessage(recentRuns.error)} />}
+          {recentRuns.data && (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Run</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Trigger</TableHead>
+                  <TableHead>Started</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {recentRuns.data.items.map((run) => (
+                  <TableRow key={run.id}>
+                    <TableCell>
+                      <Link to={`/runs/${run.id}`} className="font-mono text-xs hover:underline">
+                        {run.id.slice(0, 8)}
+                      </Link>
+                    </TableCell>
+                    <TableCell>
+                      <StatusBadge status={run.status} />
+                    </TableCell>
+                    <TableCell className="capitalize">{run.trigger_type}</TableCell>
+                    <TableCell className="text-muted-foreground">
+                      {run.started_at ? new Date(run.started_at).toLocaleString() : "--"}
+                    </TableCell>
+                  </TableRow>
+                ))}
+                {recentRuns.data.items.length === 0 && (
+                  <TableRow>
+                    <TableCell colSpan={4} className="text-center text-muted-foreground">
+                      No runs yet.
                     </TableCell>
                   </TableRow>
                 )}

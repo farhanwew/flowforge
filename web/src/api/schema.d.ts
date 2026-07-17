@@ -184,6 +184,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workflows/{workflow_id}/versions/{version_number}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Version
+         * @description Only ever deletable if it's (a) not the current version -- a
+         *     workflow always needs a live definition to trigger -- and (b) never
+         *     referenced by any Run. (b) isn't just a style preference: `runs.
+         *     workflow_version_id` has `ondelete="RESTRICT"` (see app/models/run.py),
+         *     so the DB would reject the DELETE outright for a version any run has
+         *     ever pointed at -- checking first turns that into a clear 409 instead
+         *     of a raw integrity-error 500. Versions themselves are otherwise
+         *     immutable (see "Versioning is copy-forward..." in docs/workflow-crud.md)
+         *     -- this is the one exception, and only for rows nothing depends on.
+         */
+        delete: operations["delete_version_api_workflows__workflow_id__versions__version_number__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workflows/{workflow_id}/rollback": {
         parameters: {
             query?: never;
@@ -892,6 +920,8 @@ export interface components {
             webhook_token: string | null;
             /** Has Active Schedule */
             has_active_schedule: boolean;
+            /** Has Paused Schedule */
+            has_paused_schedule: boolean;
         };
         /** WorkflowPatch */
         WorkflowPatch: {
@@ -905,6 +935,8 @@ export interface components {
             dag_definition?: {
                 [key: string]: unknown;
             } | null;
+            /** Is Active */
+            is_active?: boolean | null;
         };
         /** WorkflowVersionOut */
         WorkflowVersionOut: {
@@ -1389,6 +1421,36 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Page_WorkflowVersionOut_"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_version_api_workflows__workflow_id__versions__version_number__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workflow_id: string;
+                version_number: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

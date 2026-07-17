@@ -67,6 +67,10 @@ export function useUpdateWorkflow(workflowId: string) {
     },
     onSuccess: (data) => {
       queryClient.setQueryData(queryKeys.workflow(workflowId), data);
+      // Covers is_active/name/description toggles showing up on the list
+      // page -- setQueryData above only updates this one workflow's own
+      // cache entry, not the separate cached list query.
+      void queryClient.invalidateQueries({ queryKey: ["workflows"], exact: false });
     },
   });
 }
@@ -121,6 +125,25 @@ export function useRollback(workflowId: string) {
       queryClient.setQueryData(queryKeys.workflow(workflowId), data);
       void queryClient.invalidateQueries({ queryKey: [...queryKeys.workflow(workflowId), "versions"] });
       void queryClient.invalidateQueries({ queryKey: [...queryKeys.workflow(workflowId), "current-version"] });
+    },
+  });
+}
+
+/** Only ever succeeds for a non-current version with zero runs against it
+ * -- the backend enforces both (409 otherwise); this hook just surfaces
+ * whatever the server decides. See docs/workflow-crud.md. */
+export function useDeleteVersion(workflowId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (versionNumber: number) => {
+      const { error } = await api.DELETE(
+        "/api/workflows/{workflow_id}/versions/{version_number}",
+        { params: { path: { workflow_id: workflowId, version_number: versionNumber } } },
+      );
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: [...queryKeys.workflow(workflowId), "versions"] });
     },
   });
 }

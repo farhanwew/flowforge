@@ -107,7 +107,10 @@ async def test_create_workflow_happy_path(tenants_and_users) -> None:
 async def test_has_active_schedule_reflects_schedule_state(tenants_and_users) -> None:
     """Prompts/10-trigger-ux.md: has_active_schedule is derived (never
     persisted), separate from is_active -- pins that it flips true once a
-    schedule exists and active, and back to false once paused."""
+    schedule exists and active, and back to false once paused. Also pins
+    has_paused_schedule, added after a user report that pausing a schedule
+    made the list-page badge silently fall back to "Manual only" -- as if
+    the workflow never had a schedule at all, not "paused"."""
     fx = tenants_and_users
     async with await _client() as client:
         headers = await _login_headers(
@@ -121,6 +124,7 @@ async def test_has_active_schedule_reflects_schedule_state(tenants_and_users) ->
         assert create_resp.status_code == 201, create_resp.text
         workflow_id = create_resp.json()["id"]
         assert create_resp.json()["has_active_schedule"] is False
+        assert create_resp.json()["has_paused_schedule"] is False
 
         schedule_resp = await client.post(
             f"/api/workflows/{workflow_id}/schedules",
@@ -132,16 +136,24 @@ async def test_has_active_schedule_reflects_schedule_state(tenants_and_users) ->
 
         get_resp = await client.get(f"/api/workflows/{workflow_id}", headers=headers)
         assert get_resp.json()["has_active_schedule"] is True
+        assert get_resp.json()["has_paused_schedule"] is False
 
         list_resp = await client.get("/api/workflows", headers=headers)
         listed = next(w for w in list_resp.json()["items"] if w["id"] == workflow_id)
         assert listed["has_active_schedule"] is True
+        assert listed["has_paused_schedule"] is False
 
         await client.patch(
             f"/api/schedules/{schedule_id}", headers=headers, json={"active": False}
         )
         get_after_pause = await client.get(f"/api/workflows/{workflow_id}", headers=headers)
-    assert get_after_pause.json()["has_active_schedule"] is False
+        assert get_after_pause.json()["has_active_schedule"] is False
+        assert get_after_pause.json()["has_paused_schedule"] is True
+
+        list_after_pause = await client.get("/api/workflows", headers=headers)
+    listed_after = next(w for w in list_after_pause.json()["items"] if w["id"] == workflow_id)
+    assert listed_after["has_active_schedule"] is False
+    assert listed_after["has_paused_schedule"] is True
 
 
 async def test_viewer_cannot_create_workflow(tenants_and_users) -> None:
@@ -330,7 +342,12 @@ async def test_delete_is_admin_only_and_soft_deletes(tenants_and_users) -> None:
     assert get_after_delete.status_code == 404
 
 
-async def test_rollback_is_copy_forward_and_monotonic(tenants_and_users) -> None:
+async def test_rollback_repoints_current_without_minting_a_new_version(tenants_and_users) -> None:
+    """Rollback moves current_version_id directly to the target version --
+    it does NOT copy-forward a new version row. Changed after user feedback
+    that "roll back to v1" should make v1 the current version again, not
+    create a v3 that happens to match v1's content while leaving current
+    pointed at that new row."""
     fx = tenants_and_users
     async with await _client() as client:
         headers = await _login_headers(
@@ -353,22 +370,47 @@ async def test_rollback_is_copy_forward_and_monotonic(tenants_and_users) -> None
         )
         assert patch_resp.status_code == 200
 
+        versions_before = (
+            await client.get(f"/api/workflows/{workflow['id']}/versions", headers=headers)
+        ).json()["items"]
+        assert len(versions_before) == 2
+        v1 = next(v for v in versions_before if v["version_number"] == 1)
+
         rollback_resp = await client.post(
             f"/api/workflows/{workflow['id']}/rollback",
             headers=headers,
             json={"target_version": 1},
         )
         assert rollback_resp.status_code == 200
+        # current_version_id points directly at v1's own row -- no new
+        # version was minted to hold a copy of its content.
+        assert rollback_resp.json()["current_version_id"] == v1["id"]
 
-        versions_resp = await client.get(
+        versions_after_resp = await client.get(
             f"/api/workflows/{workflow['id']}/versions", headers=headers
         )
-    versions = versions_resp.json()["items"]
-    assert len(versions) == 3
-    v3 = next(v for v in versions if v["version_number"] == 3)
-    assert v3["dag_definition"] == VALID_DAG
-    v1 = next(v for v in versions if v["version_number"] == 1)
-    assert v3["source_version_id"] == v1["id"]
+        get_resp = await client.get(f"/api/workflows/{workflow['id']}", headers=headers)
+    versions_after = versions_after_resp.json()["items"]
+    assert len(versions_after) == 2  # still just v1 and v2 -- no v3
+    assert get_resp.json()["current_version_id"] == v1["id"]
+
+    # Rolling back again to the version that's already current is a
+    # trivial no-op -- still no new version, pointer unchanged.
+    async with await _client() as client:
+        headers = await _login_headers(
+            client, tenant_slug=fx["tenant_a"].slug, email="editor@a.test"
+        )
+        repeat_resp = await client.post(
+            f"/api/workflows/{workflow['id']}/rollback",
+            headers=headers,
+            json={"target_version": 1},
+        )
+        assert repeat_resp.status_code == 200
+        assert repeat_resp.json()["current_version_id"] == v1["id"]
+        versions_final = (
+            await client.get(f"/api/workflows/{workflow['id']}/versions", headers=headers)
+        ).json()["items"]
+    assert len(versions_final) == 2
 
 
 async def test_workflow_list_pagination_no_skip_or_duplicate(tenants_and_users) -> None:
@@ -499,3 +541,117 @@ async def test_rate_limit_returns_429_with_retry_after(tenants_and_users) -> Non
         assert "Retry-After" in second.headers
     finally:
         del app.dependency_overrides[get_rate_limiter]
+
+
+async def test_patch_is_active_toggles_the_enqueue_gate(tenants_and_users) -> None:
+    """Prompts/10-trigger-ux.md: is_active was exposed on WorkflowOut for
+    reads since branch 08 but had no write path at all -- the list badge
+    always read "Active" because nothing could ever set it otherwise."""
+    fx = tenants_and_users
+    async with await _client() as client:
+        headers = await _login_headers(
+            client, tenant_slug=fx["tenant_a"].slug, email="editor@a.test"
+        )
+        create_resp = await client.post(
+            "/api/workflows",
+            headers=headers,
+            json={"name": "Toggle WF", "dag_definition": VALID_DAG},
+        )
+        workflow = create_resp.json()
+        assert workflow["is_active"] is True
+
+        patch_resp = await client.patch(
+            f"/api/workflows/{workflow['id']}",
+            headers=headers,
+            json={"expected_lock_version": workflow["lock_version"], "is_active": False},
+        )
+        assert patch_resp.status_code == 200
+        assert patch_resp.json()["is_active"] is False
+
+        # A deactivated workflow can no longer be triggered -- same 409 the
+        # existing is_active enqueue-gate check already produces.
+        trigger_resp = await client.post(
+            f"/api/workflows/{workflow['id']}/runs", headers=headers
+        )
+    assert trigger_resp.status_code == 409
+
+
+async def test_delete_version_guards(tenants_and_users, admin_session: AsyncSession) -> None:
+    """A version can only be deleted if it's (a) not the current version
+    and (b) never referenced by any Run -- both enforced with a clear 409,
+    not a raw DB integrity error."""
+    fx = tenants_and_users
+    async with await _client() as client:
+        headers = await _login_headers(
+            client, tenant_slug=fx["tenant_a"].slug, email="editor@a.test"
+        )
+        create_resp = await client.post(
+            "/api/workflows",
+            headers=headers,
+            json={"name": "Delete Version WF", "dag_definition": VALID_DAG},
+        )
+        workflow = create_resp.json()
+
+        # Can't delete the current (only) version.
+        delete_current_resp = await client.delete(
+            f"/api/workflows/{workflow['id']}/versions/1", headers=headers
+        )
+        assert delete_current_resp.status_code == 409
+
+        # Edit to mint v2 (now current); v1 is no longer current but has no
+        # runs yet -- should be deletable.
+        patch_resp = await client.patch(
+            f"/api/workflows/{workflow['id']}",
+            headers=headers,
+            json={
+                "expected_lock_version": workflow["lock_version"],
+                "dag_definition": VALID_DAG_V2,
+            },
+        )
+        assert patch_resp.status_code == 200
+
+        v1_id = (
+            await client.get(f"/api/workflows/{workflow['id']}/versions", headers=headers)
+        ).json()["items"]
+        v1_id = next(v["id"] for v in v1_id if v["version_number"] == 1)
+
+        # Point a Run at v1 directly (admin connection -- this test only
+        # needs the row to exist, not a full worker execution).
+        run = Run(
+            tenant_id=fx["tenant_a"].id,
+            workflow_id=uuid.UUID(workflow["id"]),
+            workflow_version_id=uuid.UUID(v1_id),
+            status=RunStatus.SUCCEEDED,
+            trigger_type=TriggerType.MANUAL,
+        )
+        admin_session.add(run)
+        await admin_session.commit()
+
+        used_resp = await client.delete(
+            f"/api/workflows/{workflow['id']}/versions/1", headers=headers
+        )
+        assert used_resp.status_code == 409
+
+        # Edit again to mint v3 -- v2 is no longer current, and nothing
+        # references it (the run above points at v1), so it's now the one
+        # actually deletable version in this test.
+        patch2_resp = await client.patch(
+            f"/api/workflows/{workflow['id']}",
+            headers=headers,
+            json={
+                "expected_lock_version": patch_resp.json()["lock_version"],
+                "dag_definition": VALID_DAG,
+            },
+        )
+        assert patch2_resp.status_code == 200
+
+        deletable_resp = await client.delete(
+            f"/api/workflows/{workflow['id']}/versions/2", headers=headers
+        )
+        assert deletable_resp.status_code == 204
+
+        versions_resp = await client.get(
+            f"/api/workflows/{workflow['id']}/versions", headers=headers
+        )
+    remaining = {v["version_number"] for v in versions_resp.json()["items"]}
+    assert remaining == {1, 3}

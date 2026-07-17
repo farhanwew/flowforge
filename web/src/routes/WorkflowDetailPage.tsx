@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import {
   Dialog,
   DialogContent,
@@ -13,9 +14,19 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DagCanvas } from "@/components/DagCanvas";
-import type { DagDefinition } from "@/components/DagCanvas";
+import type { DagDefinition, DagStep } from "@/components/DagCanvas";
 import { ErrorState, errorMessage } from "@/components/ErrorState";
-import { useCurrentVersion, useDeleteWorkflow, useRollback, useWorkflow, useWorkflowVersions } from "@/hooks/useWorkflows";
+import type { StepInfo } from "@/components/StepInfoDialog";
+import { StepInfoContent } from "@/components/StepInfoDialog";
+import {
+  useCurrentVersion,
+  useDeleteVersion,
+  useDeleteWorkflow,
+  useRollback,
+  useUpdateWorkflow,
+  useWorkflow,
+  useWorkflowVersions,
+} from "@/hooks/useWorkflows";
 import { useTriggerRun } from "@/hooks/useRuns";
 import { useNextFireTime, useSchedules, useToggleSchedule } from "@/hooks/useTriggerSetup";
 import { useAuth } from "@/lib/auth-context";
@@ -32,28 +43,35 @@ export function WorkflowDetailPage() {
   const versions = useWorkflowVersions(workflowId);
   const rollback = useRollback(workflowId);
   const deleteWorkflow = useDeleteWorkflow();
+  const updateWorkflow = useUpdateWorkflow(workflowId);
+  const deleteVersion = useDeleteVersion(workflowId);
   const trigger = useTriggerRun();
   const schedules = useSchedules(workflowId);
   const nextFire = useNextFireTime(workflowId);
   const toggleSchedule = useToggleSchedule();
   const [versionsOpen, setVersionsOpen] = useState(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [rollbackTarget, setRollbackTarget] = useState<number | null>(null);
+  const [deleteVersionTarget, setDeleteVersionTarget] = useState<number | null>(null);
+  const [clickedStep, setClickedStep] = useState<StepInfo | null>(null);
+
+  const stepsById = useMemo(() => {
+    const steps = (version.data?.dag_definition?.steps as DagStep[] | undefined) ?? [];
+    return new Map(steps.map((s) => [s.id, s as DagStep]));
+  }, [version.data?.dag_definition]);
 
   // A workflow can have more than one schedule row (no DB uniqueness
   // constraint -- see schedules_router.py), but the common case is one;
   // showing the first is enough for this summary line.
   const primarySchedule = schedules.data?.[0] ?? null;
 
-  async function onRollback(targetVersion: number) {
-    if (!confirm(`Roll back to version ${targetVersion}? This creates a new version copied from it.`)) {
-      return;
-    }
-    await rollback.mutateAsync(targetVersion);
+  async function onRollback() {
+    if (rollbackTarget == null) return;
+    await rollback.mutateAsync(rollbackTarget);
+    setRollbackTarget(null);
   }
 
   async function onDelete() {
-    if (!confirm(`Delete "${workflow.data?.name}"? This cannot be undone.`)) {
-      return;
-    }
     await deleteWorkflow.mutateAsync(workflowId);
     navigate("/");
   }
@@ -61,6 +79,20 @@ export function WorkflowDetailPage() {
   async function onTrigger() {
     const run = await trigger.mutateAsync(workflowId);
     navigate(`/runs/${run.id}`);
+  }
+
+  function onToggleActive() {
+    if (!workflow.data) return;
+    updateWorkflow.mutate({
+      expected_lock_version: workflow.data.lock_version,
+      is_active: !workflow.data.is_active,
+    });
+  }
+
+  async function onDeleteVersion() {
+    if (deleteVersionTarget == null) return;
+    await deleteVersion.mutateAsync(deleteVersionTarget);
+    setDeleteVersionTarget(null);
   }
 
   if (workflow.isLoading || version.isLoading) return <Skeleton className="h-96 w-full" />;
@@ -71,7 +103,12 @@ export function WorkflowDetailPage() {
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-xl font-semibold">{workflow.data.name}</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="text-xl font-semibold">{workflow.data.name}</h1>
+            <Badge variant={workflow.data.is_active ? "default" : "secondary"}>
+              {workflow.data.is_active ? "Active" : "Inactive"}
+            </Badge>
+          </div>
           {workflow.data.description && (
             <p className="text-sm text-muted-foreground">{workflow.data.description}</p>
           )}
@@ -91,13 +128,22 @@ export function WorkflowDetailPage() {
           {canEdit && (
             <Button
               variant="outline"
+              onClick={onToggleActive}
+              disabled={updateWorkflow.isPending}
+            >
+              {workflow.data.is_active ? "Deactivate" : "Activate"}
+            </Button>
+          )}
+          {canEdit && (
+            <Button
+              variant="outline"
               render={<Link to={`/workflows/${workflowId}/edit`}>Edit</Link>}
             />
           )}
           {canDelete && (
             <Button
               variant="destructive"
-              onClick={onDelete}
+              onClick={() => setDeleteConfirmOpen(true)}
               disabled={deleteWorkflow.isPending}
             >
               Delete
@@ -109,41 +155,59 @@ export function WorkflowDetailPage() {
         </div>
       </div>
 
-      {primarySchedule && (
-        <div className="flex items-center gap-2 text-sm">
-          <Badge variant={primarySchedule.active ? "default" : "secondary"}>
-            {primarySchedule.active ? "Active" : "Paused"}
-          </Badge>
-          <span className="font-mono text-xs text-muted-foreground">
-            {primarySchedule.cron_expr} ({primarySchedule.timezone})
-          </span>
-          {primarySchedule.active && nextFire.data?.in_seconds != null && (
-            <span className="text-xs text-muted-foreground">
-              · Next run {formatCountdown(nextFire.data.in_seconds)}
+      {/* Trigger indicator -- covers all three trigger types, not just
+          schedule. Previously this block only rendered for scheduled
+          workflows, so a manual- or webhook-triggered workflow showed no
+          indication anywhere of how it actually fires (not a Viewer-only
+          gap -- every role saw the same nothing). */}
+      <div className="flex items-center gap-2 text-sm">
+        <span className="text-xs uppercase text-muted-foreground">Trigger:</span>
+        {primarySchedule ? (
+          <>
+            <Badge variant={primarySchedule.active ? "default" : "secondary"}>
+              {primarySchedule.active ? "Active" : "Paused"}
+            </Badge>
+            <span className="font-mono text-xs text-muted-foreground">
+              {primarySchedule.cron_expr} ({primarySchedule.timezone})
             </span>
-          )}
-          {canEdit && (
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={toggleSchedule.isPending}
-              onClick={() =>
-                toggleSchedule.mutate({
-                  scheduleId: primarySchedule.id,
-                  workflowId,
-                  active: !primarySchedule.active,
-                })
-              }
-            >
-              {primarySchedule.active ? "Pause" : "Resume"}
-            </Button>
-          )}
-        </div>
-      )}
+            {primarySchedule.active && nextFire.data?.in_seconds != null && (
+              <span className="text-xs text-muted-foreground">
+                · Next run {formatCountdown(nextFire.data.in_seconds)}
+              </span>
+            )}
+            {canEdit && (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={toggleSchedule.isPending}
+                onClick={() =>
+                  toggleSchedule.mutate({
+                    scheduleId: primarySchedule.id,
+                    workflowId,
+                    active: !primarySchedule.active,
+                  })
+                }
+              >
+                {primarySchedule.active ? "Pause" : "Resume"}
+              </Button>
+            )}
+          </>
+        ) : workflow.data.webhook_token ? (
+          <>
+            <Badge variant="outline">Webhook</Badge>
+            <span className="font-mono text-xs text-muted-foreground">
+              {window.location.origin}/api/webhooks/{workflow.data.webhook_token}
+            </span>
+          </>
+        ) : (
+          <Badge variant="outline">Manual</Badge>
+        )}
+      </div>
 
       {trigger.isError && <ErrorState message={errorMessage(trigger.error)} />}
       {deleteWorkflow.isError && <ErrorState message={errorMessage(deleteWorkflow.error)} />}
       {toggleSchedule.isError && <ErrorState message={errorMessage(toggleSchedule.error)} />}
+      {updateWorkflow.isError && <ErrorState message={errorMessage(updateWorkflow.error)} />}
 
       <Card className="h-[500px]">
         <CardHeader>
@@ -151,7 +215,17 @@ export function WorkflowDetailPage() {
         </CardHeader>
         <CardContent className="h-[420px]">
           {version.data ? (
-            <DagCanvas dagDefinition={version.data.dag_definition as unknown as DagDefinition} />
+            <DagCanvas
+              dagDefinition={version.data.dag_definition as unknown as DagDefinition}
+              onNodeClick={(nodeId) => {
+                const s = stepsById.get(nodeId);
+                if (s) setClickedStep({
+                  id: s.id, type: s.type,
+                  config: (s as unknown as Record<string, unknown>).config as Record<string, unknown> ?? {},
+                  depends_on: (s as unknown as Record<string, unknown>).depends_on as string[] ?? [],
+                });
+              }}
+            />
           ) : (
             <p className="text-sm text-muted-foreground">No version yet.</p>
           )}
@@ -164,6 +238,7 @@ export function WorkflowDetailPage() {
             <DialogTitle>Version history</DialogTitle>
           </DialogHeader>
           {rollback.isError && <ErrorState message={errorMessage(rollback.error)} />}
+          {deleteVersion.isError && <ErrorState message={errorMessage(deleteVersion.error)} />}
           {versions.isLoading && <Skeleton className="h-24 w-full" />}
           <ScrollArea className="max-h-[400px]">
             <div className="space-y-2 pr-2">
@@ -191,14 +266,33 @@ export function WorkflowDetailPage() {
                       </p>
                     </div>
                     {!isCurrent && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={rollback.isPending}
-                        onClick={() => onRollback(v.version_number)}
-                      >
-                        Roll back to this version
-                      </Button>
+                      <div className="flex shrink-0 gap-1">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={rollback.isPending}
+                          onClick={() => setRollbackTarget(v.version_number)}
+                        >
+                          Roll back to this version
+                        </Button>
+                        {/* Not pre-disabled based on whether this version
+                            has runs against it -- that'd need a per-version
+                            run-count query just to render a button state.
+                            The backend enforces the real guard (409 if any
+                            run references it) and the error surfaces above
+                            via deleteVersion.isError -- attempt-and-report,
+                            not a client-side precheck. */}
+                        {canEdit && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={deleteVersion.isPending}
+                            onClick={() => setDeleteVersionTarget(v.version_number)}
+                          >
+                            Delete
+                          </Button>
+                        )}
+                      </div>
                     )}
                   </div>
                 );
@@ -207,6 +301,53 @@ export function WorkflowDetailPage() {
           </ScrollArea>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={deleteConfirmOpen}
+        onOpenChange={setDeleteConfirmOpen}
+        title="Delete workflow"
+        message={`Delete "${workflow.data?.name}"? This cannot be undone.`}
+        confirmLabel="Delete"
+        variant="destructive"
+        onConfirm={onDelete}
+        loading={deleteWorkflow.isPending}
+      />
+      <ConfirmDialog
+        open={rollbackTarget !== null}
+        onOpenChange={(open) => !open && setRollbackTarget(null)}
+        title="Roll back"
+        message={`Roll back to version ${rollbackTarget}? This makes it the current version again -- it won't create a new version.`}
+        confirmLabel="Roll back"
+        onConfirm={onRollback}
+        loading={rollback.isPending}
+      />
+      <ConfirmDialog
+        open={deleteVersionTarget !== null}
+        onOpenChange={(open) => !open && setDeleteVersionTarget(null)}
+        title="Delete version"
+        message={`Delete version ${deleteVersionTarget}? This cannot be undone. Only possible if no run has ever used it.`}
+        confirmLabel="Delete"
+        variant="destructive"
+        onConfirm={onDeleteVersion}
+        loading={deleteVersion.isPending}
+      />
+      {clickedStep && (
+        <div className="fixed inset-0 z-50 flex justify-end">
+          <div className="fixed inset-0 bg-black/20" onClick={() => setClickedStep(null)} />
+          <div className="relative z-50 h-full w-[400px] overflow-auto bg-popover p-4 shadow-lg border-l">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-base font-semibold">Step Details</h2>
+              <button
+                onClick={() => setClickedStep(null)}
+                className="text-xl leading-none text-muted-foreground hover:text-foreground"
+              >
+                &times;
+              </button>
+            </div>
+            <StepInfoContent step={clickedStep} />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

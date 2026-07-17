@@ -6,7 +6,10 @@ from app.workflows.schemas import RunOut, WorkflowOut, WorkflowVersionOut
 
 
 def workflow_out(
-    w: Workflow, created_by_email: str, has_active_schedule: bool = False
+    w: Workflow,
+    created_by_email: str,
+    has_active_schedule: bool = False,
+    has_paused_schedule: bool = False,
 ) -> WorkflowOut:
     return WorkflowOut(
         id=str(w.id),
@@ -21,6 +24,7 @@ def workflow_out(
         created_by_email=created_by_email,
         webhook_token=str(w.webhook_token) if w.webhook_token else None,
         has_active_schedule=has_active_schedule,
+        has_paused_schedule=has_paused_schedule,
     )
 
 

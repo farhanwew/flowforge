@@ -152,7 +152,7 @@ CRON_DAG = {
             "type": "http",
             "depends_on": [],
             "config": {"method": "GET", "url": "https://httpbin.org/get"},
-            "timeout_ms": 5000,
+            "timeout_ms": 15000,
         },
         {
             "id": "log",
@@ -161,6 +161,55 @@ CRON_DAG = {
             # simpleeval has no f-string support (not a real Python eval) -- string
             # concatenation is the sandboxed-evaluator-compatible way to build this.
             "config": {"expression": '"heartbeat ok at " + str(steps.ping.output.status_code)'},
+        },
+    ],
+}
+
+# Realistic conditional demo: fetch users from API, check status + body,
+# branch based on conditions to show all 16 operators in action.
+CONDITIONAL_OPERATORS_DAG = {
+    "name": "conditional-operators-demo",
+    "timeout_ms": 30000,
+    "steps": [
+        {
+            "id": "fetch_users",
+            "type": "http",
+            "depends_on": [],
+            "config": {"method": "GET", "url": "https://jsonplaceholder.typicode.com/users"},
+            "timeout_ms": 15000,
+        },
+        {
+            "id": "count_users",
+            "type": "script",
+            "depends_on": ["fetch_users"],
+            "config": {"expression": "len(steps[\"fetch_users\"][\"output\"][\"body\"])"},
+        },
+        {
+            "id": "check_conditions",
+            "type": "conditional",
+            "depends_on": ["count_users"],
+            # Checks: status_code == 200 AND count > 0 AND body is not empty
+            "config": {
+                "expression": (
+                    "(steps.fetch_users.output.status_code == 200) and "
+                    "(steps.count_users.output.result > 0) and "
+                    '(steps.fetch_users.output.body != "")'
+                ),
+                "if_true": ["found_users"],
+                "if_false": ["no_users"],
+            },
+        },
+        {
+            "id": "found_users",
+            "type": "script",
+            "depends_on": ["check_conditions"],
+            "config": {"expression": '"SUCCESS: found " + str(steps.count_users.output.result) + " users"'},
+        },
+        {
+            "id": "no_users",
+            "type": "script",
+            "depends_on": ["check_conditions"],
+            "config": {"expression": "\"FAILED: status=\" + str(steps.fetch_users.output.status_code)"},
         },
     ],
 }
@@ -176,7 +225,7 @@ async def seed() -> None:
             existing_wf = await session.scalar(
                 select(Workflow).where(
                     Workflow.tenant_id == existing.id,
-                    Workflow.name == "Scheduled Heartbeat (every 5min)",
+                    Workflow.name == "Conditional Operators Demo",
                 )
             )
             if existing_wf is not None:
@@ -224,11 +273,11 @@ async def seed() -> None:
 
         await _seed_workflows(session, tenant_id, admin.id)
 
-    print(f"Seeded tenant '{tenant_id}' (acme) with 3 users and 5 workflows.")
+    print(f"Seeded tenant '{tenant_id}' (acme) with 3 users and 6 workflows.")
 
 
 async def _seed_workflows(session, tenant_id, created_by_id):
-    """Create 5 example workflows showcasing different DAG patterns."""
+    """Create 6 example workflows showcasing different DAG patterns."""
     await _add_workflow(
         session, tenant_id, created_by_id,
         "Sample Workflow (fetch to delay)", SAMPLE_DAG,
@@ -257,6 +306,10 @@ async def _seed_workflows(session, tenant_id, created_by_id):
     )
     session.add(schedule)
     await session.flush()
+    await _add_workflow(
+        session, tenant_id, created_by_id,
+        "Conditional Operators Demo", CONDITIONAL_OPERATORS_DAG,
+    )
 
     return wf
 
