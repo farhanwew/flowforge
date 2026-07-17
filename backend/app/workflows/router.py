@@ -23,7 +23,11 @@ from app.models import Run, RunStatus, TriggerType, Workflow, WorkflowVersion
 from app.workflows.cursor import InvalidCursorError, decode_cursor, encode_cursor
 from app.workflows.dag_diff import dag_changed
 from app.workflows.enqueue import WorkflowNotTriggerableError, enqueue_run
-from app.workflows.lookups import get_active_workflow_or_404, get_user_emails
+from app.workflows.lookups import (
+    get_active_schedule_flags,
+    get_active_workflow_or_404,
+    get_user_emails,
+)
 from app.workflows.rate_limit import rate_limit
 from app.workflows.schemas import (
     Page,
@@ -85,6 +89,8 @@ async def create_workflow(
     await db.flush()
     await db.refresh(workflow)
     emails = await get_user_emails(db, {principal.user_id})
+    # A brand-new workflow can't have a schedule yet -- has_active_schedule
+    # defaults to False, no lookup needed here.
     return workflow_out(workflow, emails[principal.user_id])
 
 
@@ -116,8 +122,12 @@ async def list_workflows(
     rows = rows[:limit]
     next_cursor = encode_cursor(rows[-1].created_at, rows[-1].id) if has_more and rows else None
     emails = await get_user_emails(db, {w.created_by for w in rows})
+    schedule_flags = await get_active_schedule_flags(db, {w.id for w in rows})
     return Page(
-        items=[workflow_out(w, emails[w.created_by]) for w in rows], next_cursor=next_cursor
+        items=[
+            workflow_out(w, emails[w.created_by], schedule_flags.get(w.id, False)) for w in rows
+        ],
+        next_cursor=next_cursor,
     )
 
 
@@ -129,7 +139,9 @@ async def get_workflow(
 ) -> WorkflowOut:
     workflow = await get_active_workflow_or_404(db, workflow_id)
     emails = await get_user_emails(db, {workflow.created_by})
-    return workflow_out(workflow, emails[workflow.created_by])
+    schedule_flags = await get_active_schedule_flags(db, {workflow.id})
+    has_schedule = schedule_flags.get(workflow.id, False)
+    return workflow_out(workflow, emails[workflow.created_by], has_schedule)
 
 
 @router.post(
@@ -213,7 +225,9 @@ async def patch_workflow(
 
     await db.refresh(workflow)
     emails = await get_user_emails(db, {workflow.created_by})
-    return workflow_out(workflow, emails[workflow.created_by])
+    schedule_flags = await get_active_schedule_flags(db, {workflow.id})
+    has_schedule = schedule_flags.get(workflow.id, False)
+    return workflow_out(workflow, emails[workflow.created_by], has_schedule)
 
 
 @router.delete("/workflows/{workflow_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -295,7 +309,9 @@ async def rollback_workflow(
 
     await db.refresh(workflow)
     emails = await get_user_emails(db, {workflow.created_by})
-    return workflow_out(workflow, emails[workflow.created_by])
+    schedule_flags = await get_active_schedule_flags(db, {workflow.id})
+    has_schedule = schedule_flags.get(workflow.id, False)
+    return workflow_out(workflow, emails[workflow.created_by], has_schedule)
 
 
 @router.get("/workflows/{workflow_id}/runs", response_model=Page[RunOut])

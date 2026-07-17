@@ -6,7 +6,20 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ErrorState, errorMessage } from "@/components/ErrorState";
 import { useWorkflows } from "@/hooks/useWorkflows";
+import type { components } from "@/api/schema";
 import { useAuth } from "@/lib/auth-context";
+
+type WorkflowOut = components["schemas"]["WorkflowOut"];
+
+// Purely derived from what's already on WorkflowOut -- separate from the
+// is_active badge (manual enqueue-gate, unrelated to trigger config). If a
+// workflow somehow has both a schedule and a webhook, the schedule wins the
+// display -- it's the more "actively wired" of the two possible signals.
+function triggerLabel(wf: WorkflowOut): string {
+  if (wf.has_active_schedule) return "Scheduled";
+  if (wf.webhook_token) return "Webhook";
+  return "Manual only";
+}
 
 export function WorkflowListPage() {
   const { data, isLoading, isError, error } = useWorkflows({ limit: 50 });
@@ -42,9 +55,12 @@ export function WorkflowListPage() {
                   </Link>
                 </TableCell>
                 <TableCell>
-                  <Badge variant={wf.is_active ? "default" : "secondary"}>
-                    {wf.is_active ? "Active" : "Inactive"}
-                  </Badge>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <Badge variant={wf.is_active ? "default" : "secondary"}>
+                      {wf.is_active ? "Active" : "Inactive"}
+                    </Badge>
+                    <Badge variant="outline">{triggerLabel(wf)}</Badge>
+                  </div>
                 </TableCell>
                 <TableCell className="text-muted-foreground">{wf.created_by_email}</TableCell>
                 <TableCell className="text-muted-foreground">

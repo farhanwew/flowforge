@@ -3,7 +3,7 @@ across timezone/DST, not just naive UTC."""
 
 from datetime import UTC, datetime
 
-from app.triggers.cron import is_due, most_recent_fire_time
+from app.triggers.cron import is_due, most_recent_fire_time, next_fire_time
 
 FAR_PAST = datetime(2000, 1, 1, tzinfo=UTC)
 
@@ -70,6 +70,29 @@ def test_timezone_noon_is_not_utc_noon() -> None:
     assert not is_due(
         "0 12 * * *", "America/New_York", baseline=yesterday_ny_fire, now=now_at_utc_noon
     )
+
+
+def test_next_fire_time_is_strictly_after_now() -> None:
+    # Landing exactly on a scheduled instant must still return the *next*
+    # one, not the same instant again -- forward-looking, never inclusive.
+    now = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+    nxt = next_fire_time("0 12 * * *", "UTC", now)
+    assert nxt == datetime(2026, 1, 2, 12, 0, tzinfo=UTC)
+
+
+def test_next_fire_time_soon_after_a_window() -> None:
+    now = datetime(2026, 1, 1, 12, 1, tzinfo=UTC)
+    nxt = next_fire_time("0 12 * * *", "UTC", now)
+    assert nxt == datetime(2026, 1, 2, 12, 0, tzinfo=UTC)
+
+
+def test_next_fire_time_respects_timezone() -> None:
+    # 07:00 UTC is 2am in New York -- next NY noon is still today, local.
+    now = datetime(2026, 1, 1, 7, 0, tzinfo=UTC)
+    nxt = next_fire_time("0 12 * * *", "America/New_York", now)
+    assert nxt.hour == 12
+    assert nxt.tzinfo is not None
+    assert nxt.astimezone(UTC) == datetime(2026, 1, 1, 17, 0, tzinfo=UTC)
 
 
 def test_dst_spring_forward_keeps_local_noon() -> None:

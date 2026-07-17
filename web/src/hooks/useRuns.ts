@@ -68,10 +68,14 @@ export function useRunLogs(runId: string | null, params: { cursor?: string; limi
  * run-history list so a just-triggered run appears instantly, reconciled
  * once the list next refetches. See Prompts/06-realtime-dashboard.md
  * "Caching/optimistic" decision. */
-export function useTriggerRun(workflowId: string) {
+// workflowId travels through mutate() variables, not a hook-level arg -- so
+// a single instance can trigger runs across different workflows (needed by
+// the health panel's tenant-wide upcoming-schedules list, where each row's
+// "Run now" targets a different workflow).
+export function useTriggerRun() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async () => {
+    mutationFn: async (workflowId: string) => {
       const { data, error } = await api.POST("/api/workflows/{workflow_id}/runs", {
         params: { path: { workflow_id: workflowId } },
       });

@@ -118,6 +118,55 @@ logs. As a side effect, `run_steps.started_at` is now actually set (previously o
 `finished_at` was ever written), so a step visibly passes through `running` before reaching a
 final status in both the log stream and the DAG view's live status overlay.
 
+## Sandboxed expression evaluation (`script`/`conditional` steps)
+
+Both step types run user-authored text through `evaluate_expression()`
+(`app/engine/expressions.py`) — never Python's built-in `eval`/`exec`.
+The evaluator is `simpleeval.EvalWithCompoundTypes`, given exactly one
+name binding: `{"steps": context}` (prior steps' outputs). No imports, no
+file I/O, no `__class__`/`__globals__`-style attribute traversal (blocked
+by `simpleeval` itself), no custom functions registered beyond
+`simpleeval`'s own safe defaults (`int`, `str`, `rand`, etc. — no
+`open`/`__import__`). Confirmed by grepping the whole `backend/app/` tree:
+`eval(`, `exec(`, `subprocess`, `os.system`, and `pickle.loads` appear
+nowhere outside `expressions.py`'s own docstring (explaining what it
+*doesn't* do) and its one legitimate `evaluator.eval(...)` call.
+
+This was a deliberate, stated design boundary from branch 02
+(`Prompts/02-dag-engine.md`): arbitrary code execution is explicitly out
+of scope, not an oversight — "arbitrary-code / OS-level script execution
+... it's an RCE risk." `run_http`'s SSRF guard
+(`_is_allowed_url` in `app/engine/steps.py`) is the same posture applied
+to the network side: scheme allowlist (`http`/`https` only) plus a
+resolved-address check rejecting private/loopback/link-local/reserved
+ranges (blocking things like the `169.254.169.254` cloud metadata
+endpoint). Known, documented, *not* hardened further in this pass: a
+DNS-rebinding TOCTOU window (the allowlist check resolves the hostname
+once; the actual request lets `httpx` re-resolve independently) and no
+redirect-time re-validation — both called out as the deliberate scale-path
+item, same spirit as the RCE-scoping decision above, not something missed.
+
+## The conditional builder compiles to, never replaces, this expression string (branch 10)
+
+`ConditionalConfig.expression` (above) is still a single string, `run_conditional`,
+and the validator are all unchanged by the frontend's structured condition-row builder
+(`web/src/lib/condition-builder.ts`, used by `ConditionalForm` in
+`StepConfigSheet.tsx`). Each row (`{reference, operator, value}` — operators: `contains`,
+`not_contains`, `starts_with`, `ends_with`, `is`, `is_not`, `is_empty`, `is_not_empty`)
+compiles to one parenthesized `simpleeval`-compatible clause (e.g. `(steps.a.output.body
+in "ok")`, `(steps.a.output.status_code == 200)`); multiple rows AND-join. A "smart
+literal" formatter emits bare numbers/booleans unquoted and everything else as an escaped
+string literal, so `== 200` compares numerically rather than against the string `"200"`.
+
+Re-opening an existing conditional step best-effort **reverse-parses** the saved
+expression back into rows (`expressionToRows`) so editing doesn't force retyping — but
+only for expressions that exactly match the compiler's own output shape. Anything else
+(hand-written OR logic, a bare `"True"`, nested parens, a raw arithmetic expression) falls
+back to a "Raw expression" tab showing the original string unchanged, never silently
+reinterpreted or dropped. This mirrors the same "never silently reinterpret unparseable
+input" posture as the curl-import parser (`docs/ai-feature.md`'s builder-canvas notes) —
+parse failure is always visible, never a quiet partial fill.
+
 ## Why `pg_notify()`, not `NOTIFY`
 
 `NOTIFY channel, 'payload'` is a Postgres utility statement and rejects bind

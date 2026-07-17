@@ -167,6 +167,90 @@ async def test_schedule_crud_happy_path(tenant_with_editor_and_viewer) -> None:
     assert list_after_delete.json() == []
 
 
+async def test_next_fire_endpoint_returns_null_with_no_active_schedule(
+    tenant_with_editor_and_viewer,
+) -> None:
+    fx = tenant_with_editor_and_viewer
+    async with await _client() as client:
+        headers = await _login_headers(client, tenant_slug=fx["tenant"].slug, email="editor@a.test")
+        workflow = await _create_workflow(client, headers)
+        resp = await client.get(
+            f"/api/workflows/{workflow['id']}/schedules/next", headers=headers
+        )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body == {"schedule_id": None, "next_fire_at": None, "in_seconds": None}
+
+
+async def test_next_fire_endpoint_returns_soonest_active_schedule(
+    tenant_with_editor_and_viewer,
+) -> None:
+    fx = tenant_with_editor_and_viewer
+    async with await _client() as client:
+        headers = await _login_headers(client, tenant_slug=fx["tenant"].slug, email="editor@a.test")
+        workflow = await _create_workflow(client, headers)
+
+        # Every-minute schedule is always "sooner" than a once-daily one.
+        daily = await client.post(
+            f"/api/workflows/{workflow['id']}/schedules",
+            headers=headers,
+            json={"cron_expr": "0 0 * * *"},
+        )
+        assert daily.status_code == 201, daily.text
+        every_minute = await client.post(
+            f"/api/workflows/{workflow['id']}/schedules",
+            headers=headers,
+            json={"cron_expr": "* * * * *"},
+        )
+        assert every_minute.status_code == 201, every_minute.text
+
+        resp = await client.get(
+            f"/api/workflows/{workflow['id']}/schedules/next", headers=headers
+        )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["schedule_id"] == every_minute.json()["id"]
+    assert body["next_fire_at"] is not None
+    assert body["in_seconds"] is not None
+
+
+async def test_upcoming_schedules_endpoint_is_tenant_wide_and_sorted(
+    tenant_with_editor_and_viewer,
+) -> None:
+    fx = tenant_with_editor_and_viewer
+    async with await _client() as client:
+        headers = await _login_headers(client, tenant_slug=fx["tenant"].slug, email="editor@a.test")
+        workflow_a = await _create_workflow(client, headers)
+        workflow_b = await _create_workflow(client, headers)
+
+        await client.post(
+            f"/api/workflows/{workflow_a['id']}/schedules",
+            headers=headers,
+            json={"cron_expr": "0 0 * * *"},
+        )
+        await client.post(
+            f"/api/workflows/{workflow_b['id']}/schedules",
+            headers=headers,
+            json={"cron_expr": "* * * * *"},
+        )
+        # An inactive schedule must never appear in the upcoming list.
+        inactive = await client.post(
+            f"/api/workflows/{workflow_a['id']}/schedules",
+            headers=headers,
+            json={"cron_expr": "* * * * *", "active": False},
+        )
+        assert inactive.status_code == 201, inactive.text
+
+        resp = await client.get("/api/schedules/upcoming", headers=headers)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert len(body) == 2
+    # Sorted soonest-first: the every-minute schedule (workflow_b) beats the
+    # once-daily one (workflow_a).
+    assert body[0]["workflow_id"] == workflow_b["id"]
+    assert body[0]["next_fire_at"] < body[1]["next_fire_at"]
+
+
 async def test_invalid_cron_expression_rejected_with_422(tenant_with_editor_and_viewer) -> None:
     fx = tenant_with_editor_and_viewer
     async with await _client() as client:

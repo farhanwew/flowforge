@@ -36,7 +36,12 @@ import { TriggerStartNode } from "@/components/TriggerStartNode";
 import type { TriggerStartNodeData } from "@/components/TriggerStartNode";
 import { useCreateWorkflow, useCurrentVersion, useUpdateWorkflow, useWorkflow } from "@/hooks/useWorkflows";
 import { useTriggerRun } from "@/hooks/useRuns";
-import { useCreateSchedule, useRotateWebhookSecret, useSchedules } from "@/hooks/useTriggerSetup";
+import {
+  useCreateSchedule,
+  useRotateWebhookSecret,
+  useSchedules,
+  useUpdateSchedule,
+} from "@/hooks/useTriggerSetup";
 import { layoutDag } from "@/lib/dag-layout";
 import type { BuilderStep, BuilderStepType } from "@/lib/builder-state";
 import { ROOT_ANCHOR_ID, builderReducer, initialBuilderState } from "@/lib/builder-state";
@@ -74,6 +79,11 @@ function WorkflowBuilderInner() {
   const [state, dispatch] = useReducer(builderReducer, initialBuilderState());
   const idCounter = useRef(0);
   const loadedRef = useRef(false);
+  // The active schedule this edit started from, if any -- captured once in
+  // the load effect below, so save-time reconciliation PATCHes the same
+  // row instead of guessing which of possibly-several schedule rows the
+  // edit was "about." See afterSave's edit-mode branch.
+  const existingScheduleIdRef = useRef<string | null>(null);
 
   const [configuringId, setConfiguringId] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -99,20 +109,22 @@ function WorkflowBuilderInner() {
   const createWorkflow = useCreateWorkflow();
   const updateWorkflow = useUpdateWorkflow(workflowId ?? "");
   const createSchedule = useCreateSchedule();
+  const updateSchedule = useUpdateSchedule();
   const rotateWebhookSecret = useRotateWebhookSecret();
   // Only meaningful once a workflow row exists to run -- a brand-new draft
   // has nothing saved yet to trigger, unlike "Save & Run" which saves first.
-  const triggerRun = useTriggerRun(workflowId ?? "");
+  const triggerRun = useTriggerRun();
 
   // Loads the existing DAG + trigger into builder state, once, as soon as
   // all three queries have settled -- not on every refetch (a rollback
   // triggered from another tab shouldn't yank the canvas out from under an
-  // in-progress edit). Trigger editing is intentionally read-only in this
-  // mode (see TriggerConfigSheet's readOnly prop below): correctly
-  // reconciling "the user changed the schedule while editing" against
-  // "create a new schedule vs PATCH the existing one" is real complexity
-  // this phase scopes out -- the trigger is loaded and preserved, just not
-  // editable from here yet. See Prompts/08-workflow-completeness.md item 4.
+  // in-progress edit). Trigger *type* switching stays locked in this mode
+  // (see TriggerConfigSheet's readOnly prop below) -- reconciling a type
+  // change (manual/schedule/webhook) against provisioning/deactivating the
+  // right rows is more than this phase takes on. Editing an unchanged
+  // schedule's cron/timezone IS supported: afterSave's edit-mode branch
+  // PATCHes the schedule row captured into existingScheduleIdRef here.
+  // See Prompts/10-trigger-ux.md.
   useEffect(() => {
     if (!isEditMode || loadedRef.current) return;
     if (!existingWorkflow.data || existingVersion.data === undefined) return;
@@ -132,6 +144,7 @@ function WorkflowBuilderInner() {
 
     const activeSchedule = existingSchedules.data?.find((s) => s.active);
     if (activeSchedule) {
+      existingScheduleIdRef.current = activeSchedule.id;
       setTrigger({ type: "schedule", cronExpr: activeSchedule.cron_expr, timezone: activeSchedule.timezone });
     } else if (existingWorkflow.data.webhook_token) {
       setTrigger({ type: "webhook" });
@@ -332,9 +345,31 @@ function WorkflowBuilderInner() {
   }
 
   async function afterSave(workflow: Awaited<ReturnType<typeof saveWorkflow>>) {
-    // Trigger provisioning only runs for a brand-new workflow -- edit mode
-    // leaves the existing trigger alone (see the read-only note above).
-    if (isEditMode) return workflow;
+    if (isEditMode) {
+      // Trigger *type* can't change in edit mode (locked in
+      // TriggerConfigSheet), so this only ever needs to reconcile an
+      // unchanged-type schedule's cron/timezone -- PATCH the row the edit
+      // started from rather than minting a duplicate. The defensive
+      // create-fallback covers a schedule that was deleted out from under
+      // this edit by another tab/request between load and save.
+      if (trigger.type === "schedule") {
+        if (existingScheduleIdRef.current) {
+          await updateSchedule.mutateAsync({
+            scheduleId: existingScheduleIdRef.current,
+            workflowId: workflow.id,
+            cronExpr: trigger.cronExpr,
+            timezone: trigger.timezone,
+          });
+        } else {
+          await createSchedule.mutateAsync({
+            workflowId: workflow.id,
+            cronExpr: trigger.cronExpr,
+            timezone: trigger.timezone,
+          });
+        }
+      }
+      return workflow;
+    }
     if (trigger.type === "schedule") {
       await createSchedule.mutateAsync({
         workflowId: workflow.id,
@@ -363,7 +398,7 @@ function WorkflowBuilderInner() {
   // whatever draft edits are currently in the canvas. Distinct from "Save &
   // Run" below, which persists the current draft first.
   async function onRunOnly() {
-    const run = await triggerRun.mutateAsync();
+    const run = await triggerRun.mutateAsync(workflowId ?? "");
     navigate(`/runs/${run.id}`);
   }
 
@@ -392,10 +427,11 @@ function WorkflowBuilderInner() {
 
   const saveError =
     createWorkflow.error ?? updateWorkflow.error ?? createSchedule.error ??
-    rotateWebhookSecret.error ?? existingWorkflow.error ?? triggerRun.error ?? null;
+    updateSchedule.error ?? rotateWebhookSecret.error ?? existingWorkflow.error ??
+    triggerRun.error ?? null;
   const isSaving =
     createWorkflow.isPending || updateWorkflow.isPending || createSchedule.isPending ||
-    rotateWebhookSecret.isPending;
+    updateSchedule.isPending || rotateWebhookSecret.isPending;
 
   if (isEditMode && (existingWorkflow.isLoading || existingVersion.isLoading || !loadedRef.current)) {
     return <Skeleton className="h-96 w-full" />;

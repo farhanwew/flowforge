@@ -17,7 +17,9 @@ import type { DagDefinition } from "@/components/DagCanvas";
 import { ErrorState, errorMessage } from "@/components/ErrorState";
 import { useCurrentVersion, useDeleteWorkflow, useRollback, useWorkflow, useWorkflowVersions } from "@/hooks/useWorkflows";
 import { useTriggerRun } from "@/hooks/useRuns";
+import { useNextFireTime, useSchedules, useToggleSchedule } from "@/hooks/useTriggerSetup";
 import { useAuth } from "@/lib/auth-context";
+import { formatCountdown } from "@/lib/format";
 
 export function WorkflowDetailPage() {
   const { workflowId = "" } = useParams();
@@ -30,8 +32,16 @@ export function WorkflowDetailPage() {
   const versions = useWorkflowVersions(workflowId);
   const rollback = useRollback(workflowId);
   const deleteWorkflow = useDeleteWorkflow();
-  const trigger = useTriggerRun(workflowId);
+  const trigger = useTriggerRun();
+  const schedules = useSchedules(workflowId);
+  const nextFire = useNextFireTime(workflowId);
+  const toggleSchedule = useToggleSchedule();
   const [versionsOpen, setVersionsOpen] = useState(false);
+
+  // A workflow can have more than one schedule row (no DB uniqueness
+  // constraint -- see schedules_router.py), but the common case is one;
+  // showing the first is enough for this summary line.
+  const primarySchedule = schedules.data?.[0] ?? null;
 
   async function onRollback(targetVersion: number) {
     if (!confirm(`Roll back to version ${targetVersion}? This creates a new version copied from it.`)) {
@@ -49,7 +59,7 @@ export function WorkflowDetailPage() {
   }
 
   async function onTrigger() {
-    const run = await trigger.mutateAsync();
+    const run = await trigger.mutateAsync(workflowId);
     navigate(`/runs/${run.id}`);
   }
 
@@ -99,8 +109,41 @@ export function WorkflowDetailPage() {
         </div>
       </div>
 
+      {primarySchedule && (
+        <div className="flex items-center gap-2 text-sm">
+          <Badge variant={primarySchedule.active ? "default" : "secondary"}>
+            {primarySchedule.active ? "Active" : "Paused"}
+          </Badge>
+          <span className="font-mono text-xs text-muted-foreground">
+            {primarySchedule.cron_expr} ({primarySchedule.timezone})
+          </span>
+          {primarySchedule.active && nextFire.data?.in_seconds != null && (
+            <span className="text-xs text-muted-foreground">
+              · Next run {formatCountdown(nextFire.data.in_seconds)}
+            </span>
+          )}
+          {canEdit && (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={toggleSchedule.isPending}
+              onClick={() =>
+                toggleSchedule.mutate({
+                  scheduleId: primarySchedule.id,
+                  workflowId,
+                  active: !primarySchedule.active,
+                })
+              }
+            >
+              {primarySchedule.active ? "Pause" : "Resume"}
+            </Button>
+          )}
+        </div>
+      )}
+
       {trigger.isError && <ErrorState message={errorMessage(trigger.error)} />}
       {deleteWorkflow.isError && <ErrorState message={errorMessage(deleteWorkflow.error)} />}
+      {toggleSchedule.isError && <ErrorState message={errorMessage(toggleSchedule.error)} />}
 
       <Card className="h-[500px]">
         <CardHeader>

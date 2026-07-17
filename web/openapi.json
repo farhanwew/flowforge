@@ -1350,6 +1350,110 @@
         }
       }
     },
+    "/api/workflows/{workflow_id}/schedules/next": {
+      "get": {
+        "tags": [
+          "schedules"
+        ],
+        "summary": "Next Schedule Fire",
+        "description": "Soonest upcoming fire across the workflow's active schedules -- a\nworkflow can (rarely) have more than one active schedule row (no DB\nuniqueness constraint), so this picks the earliest, not \"the\" schedule.",
+        "operationId": "next_schedule_fire_api_workflows__workflow_id__schedules_next_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workflow_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Workflow Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NextFireOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/schedules/upcoming": {
+      "get": {
+        "tags": [
+          "schedules"
+        ],
+        "summary": "Upcoming Schedules",
+        "description": "Tenant-wide, soonest-first -- powers the health panel's \"Upcoming\nschedules\" section. Computed in Python (not SQL) since croniter's\nnext-fire math has no SQL equivalent; the active-schedule count per\ntenant is small enough (dev-scale MVP) that scanning all of them and\nsorting in-memory is fine -- a materialized \"next_fire_at\" column\nrecomputed by the scheduler tick would be the scale-path fix.",
+        "operationId": "upcoming_schedules_api_schedules_upcoming_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 50,
+              "minimum": 1,
+              "default": 10,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/UpcomingScheduleOut"
+                  },
+                  "title": "Response Upcoming Schedules Api Schedules Upcoming Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/schedules/{schedule_id}": {
       "patch": {
         "tags": [
@@ -1828,6 +1932,47 @@
           "role"
         ],
         "title": "MeResponse"
+      },
+      "NextFireOut": {
+        "properties": {
+          "schedule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schedule Id"
+          },
+          "next_fire_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Fire At"
+          },
+          "in_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "In Seconds"
+          }
+        },
+        "type": "object",
+        "title": "NextFireOut",
+        "description": "The workflow's soonest upcoming fire across all its active schedules\n-- null fields (not a 404) when there's no active schedule, since \"no\nschedule configured\" is a normal state, not an error, for the caller."
       },
       "Page_ExecutionLogOut_": {
         "properties": {
@@ -2409,6 +2554,50 @@
         ],
         "title": "TriggerType"
       },
+      "UpcomingScheduleOut": {
+        "properties": {
+          "schedule_id": {
+            "type": "string",
+            "title": "Schedule Id"
+          },
+          "workflow_id": {
+            "type": "string",
+            "title": "Workflow Id"
+          },
+          "workflow_name": {
+            "type": "string",
+            "title": "Workflow Name"
+          },
+          "cron_expr": {
+            "type": "string",
+            "title": "Cron Expr"
+          },
+          "timezone": {
+            "type": "string",
+            "title": "Timezone"
+          },
+          "next_fire_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Next Fire At"
+          },
+          "in_seconds": {
+            "type": "integer",
+            "title": "In Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "schedule_id",
+          "workflow_id",
+          "workflow_name",
+          "cron_expr",
+          "timezone",
+          "next_fire_at",
+          "in_seconds"
+        ],
+        "title": "UpcomingScheduleOut"
+      },
       "UserOut": {
         "properties": {
           "id": {
@@ -2597,6 +2786,10 @@
               }
             ],
             "title": "Webhook Token"
+          },
+          "has_active_schedule": {
+            "type": "boolean",
+            "title": "Has Active Schedule"
           }
         },
         "type": "object",
@@ -2611,7 +2804,8 @@
           "updated_at",
           "created_by",
           "created_by_email",
-          "webhook_token"
+          "webhook_token",
+          "has_active_schedule"
         ],
         "title": "WorkflowOut"
       },

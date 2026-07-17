@@ -54,6 +54,26 @@ class ScheduleOut(BaseModel):
     created_at: datetime
 
 
+class NextFireOut(BaseModel):
+    """The workflow's soonest upcoming fire across all its active schedules
+    -- null fields (not a 404) when there's no active schedule, since "no
+    schedule configured" is a normal state, not an error, for the caller."""
+
+    schedule_id: str | None = None
+    next_fire_at: datetime | None = None
+    in_seconds: int | None = None
+
+
+class UpcomingScheduleOut(BaseModel):
+    schedule_id: str
+    workflow_id: str
+    workflow_name: str
+    cron_expr: str
+    timezone: str
+    next_fire_at: datetime
+    in_seconds: int
+
+
 class WebhookSecretOut(BaseModel):
     webhook_token: str
     # Only ever returned by the rotate endpoint, immediately after

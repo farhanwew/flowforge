@@ -45,6 +45,14 @@ class WorkflowOut(BaseModel):
     # without needing to rotate (and invalidate) the existing one just to
     # find out. Prompts/08-workflow-completeness.md item 4.
     webhook_token: str | None
+    # Purely derived (never persisted) -- does this workflow have at least
+    # one active Schedule row? Deliberately separate from `is_active` above:
+    # is_active is the manual enqueue-gate boolean enqueue.py checks, with
+    # no relationship to trigger configuration. This answers a different
+    # question ("is something actually wired to fire this on its own") for
+    # the workflow-list page's derived Scheduled/Webhook/Manual-only badge.
+    # See Prompts/10-trigger-ux.md.
+    has_active_schedule: bool
 
 
 class WorkflowVersionOut(BaseModel):
