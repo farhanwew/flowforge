@@ -8,8 +8,10 @@ default StepRunner the worker uses; tests inject a fake one instead (see
 Prompts/02-dag-engine.md's build sequencing) so retry/timeout/scheduling
 logic is provable without real network calls."""
 
+import asyncio
 import ipaddress
 import socket
+import time
 from urllib.parse import urlparse
 
 import httpx
@@ -44,9 +46,17 @@ async def run_http(step: StepDefinition, context: dict) -> dict:
     cfg = step.typed_config()
     if not _is_allowed_url(cfg.url):
         raise ValueError(f"URL not allowed (SSRF guard): {cfg.url}")
+    start = time.monotonic()
     async with httpx.AsyncClient() as client:
         resp = await client.request(cfg.method, cfg.url, headers=cfg.headers, json=cfg.body)
-    return {"status_code": resp.status_code, "body": _safe_json(resp)}
+    duration_ms = int((time.monotonic() - start) * 1000)
+    return {
+        "status_code": resp.status_code,
+        "body": _safe_json(resp),
+        "duration_ms": duration_ms,
+        "content_type": resp.headers.get("content-type", ""),
+        "response_size": len(resp.content),
+    }
 
 
 def _safe_json(resp: httpx.Response) -> object:
@@ -57,11 +67,11 @@ def _safe_json(resp: httpx.Response) -> object:
 
 
 async def run_delay(step: StepDefinition, context: dict) -> dict:
-    import asyncio
-
     cfg = step.typed_config()
+    start = time.monotonic()
     await asyncio.sleep(cfg.duration_ms / 1000)
-    return {}
+    duration_ms = int((time.monotonic() - start) * 1000)
+    return {"duration_ms": duration_ms}
 
 
 async def run_conditional(step: StepDefinition, context: "dict[str, object]") -> dict:

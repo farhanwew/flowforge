@@ -252,4 +252,28 @@ describe("builderReducer", () => {
     state = builderReducer(state, { type: "rename", id: "a", name: "" });
     expect(state.steps[0].name).toBeUndefined();
   });
+
+  it("update_retry_timeout sets retry/timeout_ms without touching config", () => {
+    let state = builderReducer(initialBuilderState(), {
+      type: "add_child",
+      parentId: ROOT_ANCHOR_ID,
+      newId: "a",
+      stepType: "http",
+    });
+    const retry = {
+      max_attempts: 5,
+      backoff: "fixed" as const,
+      initial_delay_ms: 2000,
+      max_delay_ms: 10000,
+    };
+    state = builderReducer(state, {
+      type: "update_retry_timeout",
+      id: "a",
+      retry,
+      timeout_ms: 15000,
+    });
+    expect(state.steps[0].retry).toEqual(retry);
+    expect(state.steps[0].timeout_ms).toBe(15000);
+    expect(state.steps[0].config).toEqual(defaultConfigFor("http"));
+  });
 });

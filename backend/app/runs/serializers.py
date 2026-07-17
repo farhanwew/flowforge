@@ -23,4 +23,5 @@ def execution_log_out(log: ExecutionLog) -> ExecutionLogOut:
         step_key=log.step_key,
         level=log.level.value,
         message=log.message,
+        metadata=log.log_metadata,
     )

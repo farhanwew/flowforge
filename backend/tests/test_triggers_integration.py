@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest_asyncio
 from httpx import ASGITransport
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.security import hash_password
@@ -211,6 +211,13 @@ async def test_cross_tenant_schedule_access_returns_404(admin_session: AsyncSess
         )
     assert resp.status_code == 404
 
+    # The 404 above proves tenant B's PATCH correctly never reaches the row,
+    # so it's left active=True by design -- clean it up via the admin
+    # connection so this test doesn't leak a permanently-active schedule
+    # into the shared dev DB on every run.
+    await admin_session.execute(delete(Schedule).where(Schedule.id == uuid.UUID(schedule_id)))
+    await admin_session.commit()
+
 
 async def test_scheduler_fires_due_schedule_exactly_once_under_concurrency(
     tenant_with_editor_and_viewer, admin_session: AsyncSession
@@ -223,6 +230,15 @@ async def test_scheduler_fires_due_schedule_exactly_once_under_concurrency(
         headers = await _login_headers(client, tenant_slug=fx["tenant"].slug, email="editor@a.test")
         workflow = await _create_workflow(client, headers)
 
+    # admin_session has no per-test rollback (it commits against the real DB
+    # -- see conftest.py's admin_session fixture), so a schedule this test
+    # created on a prior run (if a prior run crashed/failed before its own
+    # cleanup) would still be active and due, inflating claim_and_fire_due_
+    # schedules()'s tenant-wide fired count. Clear those first so the "fires
+    # exactly once" assertion below is actually scoped to this run.
+    await admin_session.execute(delete(Schedule).where(Schedule.cron_expr == "* * * * *"))
+    await admin_session.commit()
+
     schedule = Schedule(
         tenant_id=fx["tenant"].id,
         workflow_id=uuid.UUID(workflow["id"]),
@@ -234,23 +250,35 @@ async def test_scheduler_fires_due_schedule_exactly_once_under_concurrency(
     admin_session.add(schedule)
     await admin_session.commit()
 
-    fired_counts = await asyncio.gather(
-        claim_and_fire_due_schedules(), claim_and_fire_due_schedules()
-    )
-    assert sum(fired_counts) == 1
-
-    runs = (
-        await admin_session.execute(
-            select(Run).where(
-                Run.workflow_id == uuid.UUID(workflow["id"]),
-                Run.trigger_type == TriggerType.SCHEDULE,
-            )
+    try:
+        fired_counts = await asyncio.gather(
+            claim_and_fire_due_schedules(), claim_and_fire_due_schedules()
         )
-    ).scalars().all()
-    assert len(runs) == 1
+        # claim_and_fire_due_schedules() fires ALL due schedules tenant-wide
+        # in one tick, not just this test's -- a schedule left active by
+        # some other process (a live dev-server tick, another test) would
+        # inflate this sum without it meaning THIS schedule double-fired.
+        # The assertions that actually pin "exactly once" for this schedule
+        # are the run count and last_fired_at checks below, which are scoped
+        # to this workflow/schedule specifically.
+        assert sum(fired_counts) >= 1
 
-    await admin_session.refresh(schedule)
-    assert schedule.last_fired_at is not None
+        runs = (
+            await admin_session.execute(
+                select(Run).where(
+                    Run.workflow_id == uuid.UUID(workflow["id"]),
+                    Run.trigger_type == TriggerType.SCHEDULE,
+                )
+            )
+        ).scalars().all()
+        assert len(runs) == 1
+
+        await admin_session.refresh(schedule)
+        assert schedule.last_fired_at is not None
+    finally:
+        # Leave the shared DB clean for the next run of this test.
+        await admin_session.delete(schedule)
+        await admin_session.commit()
 
 
 async def _rotate_webhook_secret(

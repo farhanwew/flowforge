@@ -95,16 +95,20 @@ Terraform (infra doc is paper-only).
 | **Day 1** | Walking skeleton (compose up → dashboard reads DB) + data layer + auth foundation | 00, 01, 03 |
 | **Day 2** | DAG engine (parse/validate/execute/retry/timeout) + worker/queue | 02 |
 | **Day 3** | Workflow CRUD + versioning + triggers + real-time dashboard (vertical slice) | 04, 05, 06 |
-| **Day 4** | AI feature + infra/CI hardening + docs (README, infra design, REVIEW.md) + review pass | 07, 08 |
+| **Day 4** | AI feature + interactive builder (grew beyond original scope during real browser testing) + workflow-management completeness gaps (rollback UI, per-step run history, execution logging, edit-existing-workflow, retry/timeout config) + infra/CI hardening + docs (README, infra design, REVIEW.md) + review pass | 07, 08, 09 |
 
 Each branch = a feature branch + small atomic commits + a self-authored PR, run through the
-[review pass](./Prompts/BUILD-PROTOCOL.md) before it's called done.
+[review pass](./Prompts/BUILD-PROTOCOL.md) before it's called done. Branch 07
+(`feat/workflow-builder`, renamed from `feat/ai-feature`) grew large enough mid-build that
+what was originally planned as "07 + 08" split into three: 07 (as shipped), a new 08
+(workflow-management completeness — gaps found by re-checking the spec against the actual
+UI), and the original infra/CI/docs plan renumbered to 09.
 
 ## Where everything lives
 
 - **Build rules / protocol:** [`Prompts/BUILD-PROTOCOL.md`](./Prompts/BUILD-PROTOCOL.md)
 - **Shared build context:** [`Prompts/_SHARED-CONTEXT.md`](./Prompts/_SHARED-CONTEXT.md)
-- **Per-feature build prompts:** [`Prompts/00`–`08`](./Prompts/)
+- **Per-feature build prompts:** [`Prompts/00`–`09`](./Prompts/)
 - **Architecture decisions:** [`docs/adr/`](./docs/adr/) (0001 tenancy, 0002 execution, 0003 AI)
 - **Domain glossary:** [`CONTEXT.md`](./CONTEXT.md)
 - **Code review deliverable:** [`REVIEW.md`](./REVIEW.md) (pending the flawed snippet)

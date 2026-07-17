@@ -1,5 +1,6 @@
 import { Link, Outlet, useLocation } from "react-router-dom";
-import { Activity, History, LayoutList, LogOut } from "lucide-react";
+import { useMemo } from "react";
+import { Activity, History, LayoutList, LogOut, Users } from "lucide-react";
 
 import {
   Sidebar,
@@ -17,15 +18,19 @@ import {
 } from "@/components/ui/sidebar";
 import { useAuth } from "@/lib/auth-context";
 
-const NAV_ITEMS = [
-  { to: "/", label: "Workflows", icon: LayoutList },
-  { to: "/history", label: "Run history", icon: History },
-  { to: "/health", label: "Health", icon: Activity },
-];
-
 export function AppShell() {
   const location = useLocation();
-  const { email, tenantId, logout } = useAuth();
+  const { email, tenantId, logout, role } = useAuth();
+
+  const navItems = useMemo(
+    () => [
+      { to: "/", label: "Workflows", icon: LayoutList },
+      { to: "/history", label: "Run history", icon: History },
+      { to: "/health", label: "Health", icon: Activity },
+      ...(role === "admin" ? [{ to: "/users" as const, label: "Users", icon: Users }] : []),
+    ],
+    [role],
+  );
 
   return (
     <SidebarProvider>
@@ -35,7 +40,7 @@ export function AppShell() {
           <SidebarGroup>
             <SidebarGroupContent>
               <SidebarMenu>
-                {NAV_ITEMS.map((item) => (
+                {navItems.map((item) => (
                   <SidebarMenuItem key={item.to}>
                     <SidebarMenuButton
                       render={<Link to={item.to} />}

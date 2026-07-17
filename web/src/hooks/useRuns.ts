@@ -58,6 +58,7 @@ export function useRunLogs(runId: string | null, params: { cursor?: string; limi
       return data;
     },
     enabled: runId !== null,
+    refetchInterval: 2000,
   });
 }
 

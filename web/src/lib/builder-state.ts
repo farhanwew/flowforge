@@ -10,12 +10,28 @@
 
 export type BuilderStepType = "http" | "delay" | "script" | "conditional";
 
+export interface RetryConfig {
+  max_attempts: number;
+  backoff: "exponential" | "fixed";
+  initial_delay_ms: number;
+  max_delay_ms: number;
+}
+
 export interface BuilderStep {
   id: string;
   type: string;
   name?: string;
   depends_on: string[];
   config: Record<string, unknown>;
+  // Step-level, not part of `config` -- has existed in the engine schema
+  // since branch 02 (StepDefinition.retry/timeout_ms), but nothing in the
+  // builder ever exposed it, so every step silently got the server's
+  // defaults (max_attempts: 1, timeout_ms: 30000) with no way to change
+  // them. Left undefined (omitted from the saved dag_definition -- the
+  // server fills in its own defaults) unless the user actually edits them.
+  // See Prompts/08-workflow-completeness.md item 5.
+  retry?: RetryConfig;
+  timeout_ms?: number;
 }
 
 export interface BuilderState {
@@ -71,7 +87,8 @@ export type BuilderAction =
     }
   | { type: "delete"; id: string }
   | { type: "update_config"; id: string; config: Record<string, unknown> }
-  | { type: "rename"; id: string; name: string };
+  | { type: "rename"; id: string; name: string }
+  | { type: "update_retry_timeout"; id: string; retry: RetryConfig; timeout_ms: number };
 
 function stripBranchReferences(step: BuilderStep, removedId: string): BuilderStep {
   if (step.type !== "conditional") return step;
@@ -146,6 +163,16 @@ export function builderReducer(state: BuilderState, action: BuilderAction): Buil
       return {
         steps: state.steps.map((s) =>
           s.id === action.id ? { ...s, name: action.name || undefined } : s,
+        ),
+      };
+    }
+
+    case "update_retry_timeout": {
+      return {
+        steps: state.steps.map((s) =>
+          s.id === action.id
+            ? { ...s, retry: action.retry, timeout_ms: action.timeout_ms }
+            : s,
         ),
       };
     }
