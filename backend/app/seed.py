@@ -203,14 +203,16 @@ CONDITIONAL_OPERATORS_DAG = {
             "id": "found_users",
             "type": "script",
             "depends_on": ["check_conditions"],
-            "config": {"expression": '"SUCCESS: found " + str(steps.count_users.output.result) + " users"'},
-        },
+            "config": {
+                "expression": '"SUCCESS: found " + str(steps.count_users.output.result) + " users"'
+            },        },
         {
             "id": "no_users",
             "type": "script",
             "depends_on": ["check_conditions"],
-            "config": {"expression": "\"FAILED: status=\" + str(steps.fetch_users.output.status_code)"},
-        },
+            "config": {
+                "expression": "\"FAILED: status=\" + str(steps.fetch_users.output.status_code)"
+            },        },
     ],
 }
 
