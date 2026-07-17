@@ -8,7 +8,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import User, Workflow
+from app.models import Schedule, User, Workflow
 
 
 async def get_active_workflow_or_404(db: AsyncSession, workflow_id: uuid.UUID) -> Workflow:
@@ -29,3 +29,22 @@ async def get_user_emails(db: AsyncSession, user_ids: set[uuid.UUID]) -> dict[uu
         return {}
     rows = await db.execute(select(User.id, User.email).where(User.id.in_(user_ids)))
     return {row.id: row.email for row in rows}
+
+
+async def get_active_schedule_flags(
+    db: AsyncSession, workflow_ids: set[uuid.UUID]
+) -> dict[uuid.UUID, bool]:
+    """Batched workflow_id -> "has at least one active schedule" lookup, for
+    the list page's derived Scheduled/Webhook/Manual-only badge (see
+    Prompts/10-trigger-ux.md) -- one query for a whole list response, same
+    N+1-avoidance shape as get_user_emails. Absence in the returned dict
+    means false, not unknown -- callers should default-missing to False."""
+    if not workflow_ids:
+        return {}
+    rows = await db.execute(
+        select(Schedule.workflow_id)
+        .where(Schedule.workflow_id.in_(workflow_ids), Schedule.active.is_(True))
+        .distinct()
+    )
+    active_ids = {row.workflow_id for row in rows}
+    return {wid: wid in active_ids for wid in workflow_ids}

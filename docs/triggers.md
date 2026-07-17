@@ -118,3 +118,35 @@ recent missed window counts as due on restart — not one run per missed
 window. `is_due()` compares `most_recent_fire_time()` (the *latest*
 scheduled instant at or before now) against the baseline; older missed
 windows are silently superseded, never queued.
+
+## Forward-looking "next run" (branch 10)
+
+Everything above answers "was this schedule due?" — backward-looking, and
+the only question the scheduler poll loop itself needs. The UI needs the
+opposite question too ("when will this next fire?"), so `app/triggers/
+cron.py` gained a second pure function, `next_fire_time(cron_expr,
+timezone, now) -> datetime`, alongside the existing `most_recent_fire_time`
+— same tz-aware `croniter` base, just `get_next()` instead of `get_prev()`.
+It is **never** used for due-calculation (that stays exclusively
+`is_due`/`most_recent_fire_time`); it only powers display.
+
+Two read endpoints in `app/triggers/schedules_router.py` consume it:
+
+- `GET /workflows/{id}/schedules/next` — the soonest fire across one
+  workflow's active schedules (a workflow can have more than one schedule
+  row; no DB uniqueness constraint), `{schedule_id, next_fire_at,
+  in_seconds}` with all fields `null` (not a 404) when there's no active
+  schedule — "no schedule configured" is a normal state, not an error.
+- `GET /schedules/upcoming?limit=N` — tenant-wide, soonest-first, joins
+  `schedules` to `workflows` for a display name. Computed in Python (not
+  SQL — `croniter` has no SQL equivalent) by scanning all active schedules
+  and sorting in-memory; fine at dev-scale, the documented scale-path fix
+  if this ever gets expensive is a materialized `next_fire_at` column the
+  scheduler tick keeps current, not a cleverer query.
+
+Both endpoints are pure reads layered on top of the existing `schedules`
+table and `PATCH /schedules/{id}` (which already supported toggling
+`active` since this branch's predecessor) — no new write path, no schema
+change. See `Prompts/10-trigger-ux.md` for the frontend side (the health
+panel's "Upcoming schedules" section and the workflow-detail page's
+pause/resume + next-run display).

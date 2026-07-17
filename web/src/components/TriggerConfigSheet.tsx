@@ -11,19 +11,141 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { cn } from "@/lib/utils";
 import type { TriggerConfig } from "@/lib/trigger-config";
+import {
+  cronToPreset,
+  DEFAULT_PRESET,
+  presetToCron,
+  WEEKDAY_LABELS,
+  type CronPreset,
+} from "@/lib/cron-builder";
 
 interface TriggerConfigSheetProps {
   trigger: TriggerConfig;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSave: (trigger: TriggerConfig) => void;
-  /** Edit-existing-workflow mode: display only. Correctly reconciling a
-   * changed schedule (new row vs. PATCH the existing one) against what
-   * else might reference it is real complexity intentionally out of scope
-   * for this phase -- see Prompts/08-workflow-completeness.md item 4 and
-   * WorkflowBuilderPage's load-effect comment. */
+  /** Edit-existing-workflow mode. Trigger *type* switching (schedule <->
+   * webhook <-> manual) is still blocked here -- WorkflowBuilderPage's save
+   * flow only knows how to reconcile "same type, changed cron/timezone"
+   * against the existing schedule row, not a type change (which would mean
+   * deciding whether to deactivate/delete the old trigger and provision a
+   * new one). Editing the cron/timezone of an EXISTING schedule trigger is
+   * allowed. See Prompts/10-trigger-ux.md. */
   readOnly?: boolean;
+}
+
+function CronPresetEditor({
+  preset,
+  onChange,
+}: {
+  preset: CronPreset;
+  onChange: (preset: CronPreset) => void;
+}) {
+  return (
+    <div className="space-y-3 rounded-md border p-3">
+      <div className="space-y-1">
+        <Label>Repeats</Label>
+        <Select
+          value={preset.kind}
+          onValueChange={(v) => {
+            if (v === "hourly") onChange({ kind: "hourly", everyMinutes: 15 });
+            else if (v === "daily") onChange({ kind: "daily", hour: 9, minute: 0 });
+            else if (v === "weekly") onChange({ kind: "weekly", hour: 9, minute: 0, days: [1] });
+          }}
+        >
+          <SelectTrigger>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="hourly">Hourly</SelectItem>
+            <SelectItem value="daily">Daily</SelectItem>
+            <SelectItem value="weekly">Weekly</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+
+      {preset.kind === "hourly" && (
+        <div className="space-y-1">
+          <Label>Every N minutes</Label>
+          <Input
+            type="number"
+            min={1}
+            max={59}
+            value={preset.everyMinutes}
+            onChange={(e) =>
+              onChange({ kind: "hourly", everyMinutes: Number(e.target.value) || 1 })
+            }
+          />
+        </div>
+      )}
+
+      {preset.kind === "daily" && (
+        <div className="space-y-1">
+          <Label>Time of day</Label>
+          <Input
+            type="time"
+            value={`${String(preset.hour).padStart(2, "0")}:${String(preset.minute).padStart(2, "0")}`}
+            onChange={(e) => {
+              const [h, m] = e.target.value.split(":").map(Number);
+              onChange({ kind: "daily", hour: h || 0, minute: m || 0 });
+            }}
+          />
+        </div>
+      )}
+
+      {preset.kind === "weekly" && (
+        <>
+          <div className="space-y-1">
+            <Label>Time of day</Label>
+            <Input
+              type="time"
+              value={`${String(preset.hour).padStart(2, "0")}:${String(preset.minute).padStart(2, "0")}`}
+              onChange={(e) => {
+                const [h, m] = e.target.value.split(":").map(Number);
+                onChange({ ...preset, hour: h || 0, minute: m || 0 });
+              }}
+            />
+          </div>
+          <div className="space-y-1">
+            <Label>On these days</Label>
+            <div className="flex gap-1">
+              {WEEKDAY_LABELS.map((label, day) => {
+                const selected = preset.days.includes(day);
+                return (
+                  <button
+                    key={day}
+                    type="button"
+                    onClick={() =>
+                      onChange({
+                        ...preset,
+                        days: selected
+                          ? preset.days.filter((d) => d !== day)
+                          : [...preset.days, day],
+                      })
+                    }
+                    className={cn(
+                      "size-8 rounded-md border text-xs font-medium",
+                      selected
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "hover:bg-muted",
+                    )}
+                    aria-pressed={selected}
+                  >
+                    {label[0]}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </>
+      )}
+
+      <p className="font-mono text-xs text-muted-foreground">= {presetToCron(preset)}</p>
+    </div>
+  );
 }
 
 export function TriggerConfigSheet({
@@ -40,19 +162,40 @@ export function TriggerConfigSheet({
   const [timezone, setTimezone] = useState(
     trigger.type === "schedule" ? trigger.timezone : "UTC",
   );
+  const [cronMode, setCronMode] = useState<"custom" | "preset">("custom");
+  const [preset, setPreset] = useState<CronPreset>(DEFAULT_PRESET);
 
   // Re-sync the draft whenever the sheet is (re)opened -- same
   // discard-on-close-without-save contract as StepConfigSheet.
   useEffect(() => {
     if (!open) return;
     setType(trigger.type);
-    setCronExpr(trigger.type === "schedule" ? trigger.cronExpr : "0 * * * *");
+    const initialCron = trigger.type === "schedule" ? trigger.cronExpr : "0 * * * *";
+    setCronExpr(initialCron);
     setTimezone(trigger.type === "schedule" ? trigger.timezone : "UTC");
+    // Best-effort: if the existing cron matches a preset shape, open in
+    // Preset mode showing it decomposed; otherwise (hand-written/complex
+    // expression) default to Custom so nothing is silently reinterpreted.
+    const parsed = cronToPreset(initialCron);
+    if (parsed) {
+      setPreset(parsed);
+      setCronMode("preset");
+    } else {
+      setPreset(DEFAULT_PRESET);
+      setCronMode("custom");
+    }
   }, [open, trigger]);
 
+  // readOnly only blocks trigger-*type* switching (see the prop doc above)
+  // -- schedule-detail fields (cron/timezone) stay editable so an edit-mode
+  // save can PATCH the existing schedule instead of being locked out
+  // entirely.
+  const typeLocked = readOnly;
+
   function handleSave() {
+    const finalCron = cronMode === "preset" ? presetToCron(preset) : cronExpr;
     if (type === "schedule") {
-      onSave({ type: "schedule", cronExpr, timezone });
+      onSave({ type: "schedule", cronExpr: finalCron, timezone });
     } else {
       onSave({ type });
     }
@@ -66,10 +209,11 @@ export function TriggerConfigSheet({
           <SheetTitle>How should this workflow be triggered?</SheetTitle>
         </SheetHeader>
         <div className="mt-2 flex-1 space-y-4 px-4 pb-4">
-          {readOnly && (
+          {typeLocked && (
             <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-              Trigger settings can't be changed while editing an existing workflow yet. Manage
-              schedules from the workflow's own page instead.
+              Trigger type can't be changed while editing an existing workflow -- switching
+              between manual/schedule/webhook needs to be done by deleting and recreating the
+              trigger for now. Schedule timing below can still be edited and saved.
             </p>
           )}
           <div className="space-y-1">
@@ -77,7 +221,7 @@ export function TriggerConfigSheet({
             <Select
               value={type}
               onValueChange={(v) => v && setType(v as TriggerConfig["type"])}
-              disabled={readOnly}
+              disabled={typeLocked}
             >
               <SelectTrigger>
                 <SelectValue />
@@ -98,23 +242,30 @@ export function TriggerConfigSheet({
 
           {type === "schedule" && (
             <>
-              <div className="space-y-1">
-                <Label>Cron expression</Label>
-                <Input
-                  value={cronExpr}
-                  onChange={(e) => setCronExpr(e.target.value)}
-                  placeholder="0 * * * *"
-                  className="font-mono"
-                  disabled={readOnly}
-                />
-              </div>
+              <Tabs value={cronMode} onValueChange={(v) => v && setCronMode(v as typeof cronMode)}>
+                <TabsList>
+                  <TabsTrigger value="preset">Preset</TabsTrigger>
+                  <TabsTrigger value="custom">Custom expression</TabsTrigger>
+                </TabsList>
+              </Tabs>
+
+              {cronMode === "preset" ? (
+                <CronPresetEditor preset={preset} onChange={setPreset} />
+              ) : (
+                <div className="space-y-1">
+                  <Label>Cron expression</Label>
+                  <Input
+                    value={cronExpr}
+                    onChange={(e) => setCronExpr(e.target.value)}
+                    placeholder="0 * * * *"
+                    className="font-mono"
+                  />
+                </div>
+              )}
+
               <div className="space-y-1">
                 <Label>Timezone</Label>
-                <Input
-                  value={timezone}
-                  onChange={(e) => setTimezone(e.target.value)}
-                  disabled={readOnly}
-                />
+                <Input value={timezone} onChange={(e) => setTimezone(e.target.value)} />
               </div>
             </>
           )}
@@ -126,11 +277,9 @@ export function TriggerConfigSheet({
             </p>
           )}
 
-          {!readOnly && (
-            <Button className="w-full" onClick={handleSave}>
-              Done
-            </Button>
-          )}
+          <Button className="w-full" onClick={handleSave}>
+            Done
+          </Button>
         </div>
       </SheetContent>
     </Sheet>

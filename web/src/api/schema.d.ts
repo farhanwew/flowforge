@@ -345,6 +345,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workflows/{workflow_id}/schedules/next": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Next Schedule Fire
+         * @description Soonest upcoming fire across the workflow's active schedules -- a
+         *     workflow can (rarely) have more than one active schedule row (no DB
+         *     uniqueness constraint), so this picks the earliest, not "the" schedule.
+         */
+        get: operations["next_schedule_fire_api_workflows__workflow_id__schedules_next_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/schedules/upcoming": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Upcoming Schedules
+         * @description Tenant-wide, soonest-first -- powers the health panel's "Upcoming
+         *     schedules" section. Computed in Python (not SQL) since croniter's
+         *     next-fire math has no SQL equivalent; the active-schedule count per
+         *     tenant is small enough (dev-scale MVP) that scanning all of them and
+         *     sorting in-memory is fine -- a materialized "next_fire_at" column
+         *     recomputed by the scheduler tick would be the scale-path fix.
+         */
+        get: operations["upcoming_schedules_api_schedules_upcoming_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/schedules/{schedule_id}": {
         parameters: {
             query?: never;
@@ -522,6 +569,20 @@ export interface components {
             email: string;
             /** Role */
             role: string;
+        };
+        /**
+         * NextFireOut
+         * @description The workflow's soonest upcoming fire across all its active schedules
+         *     -- null fields (not a 404) when there's no active schedule, since "no
+         *     schedule configured" is a normal state, not an error, for the caller.
+         */
+        NextFireOut: {
+            /** Schedule Id */
+            schedule_id?: string | null;
+            /** Next Fire At */
+            next_fire_at?: string | null;
+            /** In Seconds */
+            in_seconds?: number | null;
         };
         /** Page[ExecutionLogOut] */
         Page_ExecutionLogOut_: {
@@ -734,6 +795,26 @@ export interface components {
          * @enum {string}
          */
         TriggerType: "manual" | "schedule" | "webhook";
+        /** UpcomingScheduleOut */
+        UpcomingScheduleOut: {
+            /** Schedule Id */
+            schedule_id: string;
+            /** Workflow Id */
+            workflow_id: string;
+            /** Workflow Name */
+            workflow_name: string;
+            /** Cron Expr */
+            cron_expr: string;
+            /** Timezone */
+            timezone: string;
+            /**
+             * Next Fire At
+             * Format: date-time
+             */
+            next_fire_at: string;
+            /** In Seconds */
+            in_seconds: number;
+        };
         /** UserOut */
         UserOut: {
             /** Id */
@@ -809,6 +890,8 @@ export interface components {
             created_by_email: string;
             /** Webhook Token */
             webhook_token: string | null;
+            /** Has Active Schedule */
+            has_active_schedule: boolean;
         };
         /** WorkflowPatch */
         WorkflowPatch: {
@@ -1590,6 +1673,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ScheduleOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    next_schedule_fire_api_workflows__workflow_id__schedules_next_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workflow_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NextFireOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upcoming_schedules_api_schedules_upcoming_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpcomingScheduleOut"][];
                 };
             };
             /** @description Validation Error */

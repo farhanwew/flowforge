@@ -158,7 +158,9 @@ CRON_DAG = {
             "id": "log",
             "type": "script",
             "depends_on": ["ping"],
-            "config": {"expression": 'f"heartbeat ok at {steps.ping.output.status_code}"'},
+            # simpleeval has no f-string support (not a real Python eval) -- string
+            # concatenation is the sandboxed-evaluator-compatible way to build this.
+            "config": {"expression": '"heartbeat ok at " + str(steps.ping.output.status_code)'},
         },
     ],
 }

@@ -104,6 +104,46 @@ async def test_create_workflow_happy_path(tenants_and_users) -> None:
     assert isinstance(body["lock_version"], int)
 
 
+async def test_has_active_schedule_reflects_schedule_state(tenants_and_users) -> None:
+    """Prompts/10-trigger-ux.md: has_active_schedule is derived (never
+    persisted), separate from is_active -- pins that it flips true once a
+    schedule exists and active, and back to false once paused."""
+    fx = tenants_and_users
+    async with await _client() as client:
+        headers = await _login_headers(
+            client, tenant_slug=fx["tenant_a"].slug, email="editor@a.test"
+        )
+        create_resp = await client.post(
+            "/api/workflows",
+            headers=headers,
+            json={"name": "Scheduled WF", "dag_definition": VALID_DAG},
+        )
+        assert create_resp.status_code == 201, create_resp.text
+        workflow_id = create_resp.json()["id"]
+        assert create_resp.json()["has_active_schedule"] is False
+
+        schedule_resp = await client.post(
+            f"/api/workflows/{workflow_id}/schedules",
+            headers=headers,
+            json={"cron_expr": "0 12 * * *"},
+        )
+        assert schedule_resp.status_code == 201, schedule_resp.text
+        schedule_id = schedule_resp.json()["id"]
+
+        get_resp = await client.get(f"/api/workflows/{workflow_id}", headers=headers)
+        assert get_resp.json()["has_active_schedule"] is True
+
+        list_resp = await client.get("/api/workflows", headers=headers)
+        listed = next(w for w in list_resp.json()["items"] if w["id"] == workflow_id)
+        assert listed["has_active_schedule"] is True
+
+        await client.patch(
+            f"/api/schedules/{schedule_id}", headers=headers, json={"active": False}
+        )
+        get_after_pause = await client.get(f"/api/workflows/{workflow_id}", headers=headers)
+    assert get_after_pause.json()["has_active_schedule"] is False
+
+
 async def test_viewer_cannot_create_workflow(tenants_and_users) -> None:
     fx = tenants_and_users
     async with await _client() as client:

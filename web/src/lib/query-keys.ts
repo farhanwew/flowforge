@@ -10,4 +10,7 @@ export const queryKeys = {
   runLogs: (id: string, params?: unknown) => ["run", id, "logs", params] as const,
   healthSummary: () => ["health-summary"] as const,
   users: () => ["users"] as const,
+  schedules: (workflowId: string) => ["schedules", workflowId] as const,
+  nextFire: (workflowId: string) => ["schedules", workflowId, "next"] as const,
+  upcomingSchedules: (limit?: number) => ["schedules-upcoming", limit] as const,
 };

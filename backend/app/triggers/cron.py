@@ -25,6 +25,19 @@ def most_recent_fire_time(cron_expr: str, timezone: str, now: datetime) -> datet
     return itr.get_prev(datetime)
 
 
+def next_fire_time(cron_expr: str, timezone: str, now: datetime) -> datetime:
+    """The next cron-scheduled instant strictly after `now`, evaluated in
+    `timezone` — the forward-looking counterpart to `most_recent_fire_time`,
+    for "next run" UI display (never used for due-calculation; the worker's
+    scheduler loop only ever looks backward via `is_due`). Returned tz-aware
+    in the schedule's own `timezone` (croniter preserves the tz-aware base's
+    zone) — callers that need UTC should convert."""
+    tz = ZoneInfo(timezone)
+    now_local = now.astimezone(tz)
+    itr = croniter(cron_expr, now_local)
+    return itr.get_next(datetime)
+
+
 def is_due(cron_expr: str, timezone: str, baseline: datetime, now: datetime) -> bool:
     """A schedule is due if its most recent scheduled fire time is at or
     before `now` and strictly after `baseline` — fires exactly once per

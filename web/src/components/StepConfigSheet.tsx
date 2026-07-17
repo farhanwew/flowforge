@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
+import { X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ErrorState, errorMessage } from "@/components/ErrorState";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -15,6 +17,15 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import { Textarea } from "@/components/ui/textarea";
 import { parseCurlCommand } from "@/lib/curl-parser";
 import type { BuilderStep, RetryConfig } from "@/lib/builder-state";
+import {
+  emptyRow,
+  expressionToRows,
+  rowsToExpression,
+  VALUELESS_OPERATORS,
+  OPERATOR_LABELS,
+  type ConditionOperator,
+  type ConditionRow,
+} from "@/lib/condition-builder";
 
 interface AncestorStep {
   id: string;
@@ -281,14 +292,78 @@ function ScriptForm({
   );
 }
 
-const OPERATOR_SNIPPETS: { label: string; snippet: string }[] = [
-  { label: "contains", snippet: " in " },
-  { label: "not contains", snippet: " not in " },
-  { label: "is empty", snippet: ' == ""' },
-  { label: "is not empty", snippet: ' != ""' },
-  { label: "is", snippet: " == " },
-  { label: "is not", snippet: " != " },
-];
+function ConditionRowEditor({
+  row,
+  referenceOptions,
+  onChange,
+  onRemove,
+}: {
+  row: ConditionRow;
+  referenceOptions: string[];
+  onChange: (patch: Partial<ConditionRow>) => void;
+  onRemove: () => void;
+}) {
+  return (
+    <div className="space-y-1.5 rounded-md border p-2">
+      <div className="flex items-center gap-1">
+        <Select value={row.reference} onValueChange={(v) => v && onChange({ reference: v })}>
+          <SelectTrigger className="flex-1">
+            <SelectValue placeholder="Pick a field..." />
+          </SelectTrigger>
+          <SelectContent>
+            {referenceOptions.map((opt) => (
+              <SelectItem key={opt} value={opt} className="font-mono text-xs">
+                {opt}
+              </SelectItem>
+            ))}
+            {/* An ancestor-only dropdown can't represent a field this
+                conditional already used before an upstream step changed --
+                keep the current value selectable even if it's stale, so
+                editing doesn't silently blank it out. */}
+            {row.reference && !referenceOptions.includes(row.reference) && (
+              <SelectItem value={row.reference} className="font-mono text-xs">
+                {row.reference}
+              </SelectItem>
+            )}
+          </SelectContent>
+        </Select>
+        <button
+          type="button"
+          onClick={onRemove}
+          className="shrink-0 rounded p-1.5 text-muted-foreground hover:bg-muted hover:text-destructive"
+          aria-label="Remove condition"
+        >
+          <X className="size-3.5" />
+        </button>
+      </div>
+      <div className="flex items-center gap-1">
+        <Select
+          value={row.operator}
+          onValueChange={(v) => v && onChange({ operator: v as ConditionOperator })}
+        >
+          <SelectTrigger className="flex-1">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {(Object.keys(OPERATOR_LABELS) as ConditionOperator[]).map((op) => (
+              <SelectItem key={op} value={op}>
+                {OPERATOR_LABELS[op]}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {!VALUELESS_OPERATORS.has(row.operator) && (
+          <Input
+            value={row.value}
+            onChange={(e) => onChange({ value: e.target.value })}
+            placeholder="value"
+            className="flex-1"
+          />
+        )}
+      </div>
+    </div>
+  );
+}
 
 function ConditionalForm({
   config,
@@ -299,7 +374,15 @@ function ConditionalForm({
   onChange: (config: Record<string, unknown>) => void;
   ancestors?: AncestorStep[];
 }) {
-  const [expression, setExpression] = useState(String(config.expression ?? ""));
+  const initialParsed = expressionToRows(String(config.expression ?? ""));
+  const [mode, setMode] = useState<"rows" | "raw">(initialParsed.mode);
+  const [rows, setRows] = useState<ConditionRow[]>(
+    initialParsed.mode === "rows" ? initialParsed.rows : [],
+  );
+  const [rawExpression, setRawExpression] = useState(
+    initialParsed.mode === "raw" ? initialParsed.expression : "",
+  );
+
   // if_true/if_false are structural -- they're set by which of the node's
   // two branch buttons ("+ if true" / "+ if false") was clicked, not free
   // text here. Shown read-only so the user can see what's wired up, and
@@ -308,67 +391,90 @@ function ConditionalForm({
   const ifFalse = Array.isArray(config.if_false) ? (config.if_false as string[]) : [];
 
   useEffect(() => {
+    const expression = mode === "rows" ? rowsToExpression(rows) : rawExpression;
     onChange({ expression, if_true: ifTrue, if_false: ifFalse });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [expression]);
-
-  function insert(text: string) {
-    setExpression((prev) => prev + text);
-  }
+  }, [mode, rows, rawExpression]);
 
   const referenceOptions = ancestors.flatMap((a) =>
-    (OUTPUT_FIELDS_BY_TYPE[a.type] ?? []).map((field) => ({
-      label: `steps.${a.id}.output.${field}`,
-      value: `steps.${a.id}.output.${field}`,
-    })),
+    (OUTPUT_FIELDS_BY_TYPE[a.type] ?? []).map((field) => `steps.${a.id}.output.${field}`),
   );
+
+  // Switching tabs keeps the two representations in sync instead of
+  // silently discarding whichever one the user isn't looking at: leaving
+  // "rows" re-parses the compiled string as raw text (always succeeds, since
+  // it's exactly what rowsToExpression just produced); leaving "raw" tries
+  // to re-parse the hand-edited text into rows, but only actually switches
+  // if that succeeds -- an unparseable raw edit stays in Raw mode rather
+  // than losing what was typed.
+  function handleModeChange(next: "rows" | "raw") {
+    if (next === mode) return;
+    if (next === "raw") {
+      setRawExpression(rowsToExpression(rows));
+      setMode("raw");
+    } else {
+      const parsed = expressionToRows(rawExpression);
+      if (parsed.mode === "rows") {
+        setRows(parsed.rows);
+        setMode("rows");
+      }
+    }
+  }
 
   return (
     <div className="space-y-3">
-      <div className="space-y-1">
-        <Label>Expression</Label>
-        <Textarea
-          className="font-mono text-xs"
-          value={expression}
-          onChange={(e) => setExpression(e.target.value)}
-          rows={3}
-          placeholder="e.g. count > 10"
-        />
-      </div>
+      <Tabs value={mode} onValueChange={(v) => v && handleModeChange(v as typeof mode)}>
+        <TabsList>
+          <TabsTrigger value="rows">Builder</TabsTrigger>
+          <TabsTrigger value="raw">Raw expression</TabsTrigger>
+        </TabsList>
+      </Tabs>
 
-      {referenceOptions.length > 0 && (
+      {mode === "rows" ? (
+        <div className="space-y-2">
+          {rows.length === 0 && (
+            <p className="text-xs text-muted-foreground">No conditions yet -- add one below.</p>
+          )}
+          {rows.map((row, i) => (
+            <ConditionRowEditor
+              key={i}
+              row={row}
+              referenceOptions={referenceOptions}
+              onChange={(patch) =>
+                setRows((prev) => prev.map((r, idx) => (idx === i ? { ...r, ...patch } : r)))
+              }
+              onRemove={() => setRows((prev) => prev.filter((_, idx) => idx !== i))}
+            />
+          ))}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setRows((prev) => [...prev, emptyRow(referenceOptions[0] ?? "")])}
+          >
+            + Add Condition
+          </Button>
+          {rows.length > 0 && (
+            <p className="font-mono text-xs text-muted-foreground">= {rowsToExpression(rows)}</p>
+          )}
+        </div>
+      ) : (
         <div className="space-y-1">
-          <Label className="text-xs">Insert a reference</Label>
-          <div className="flex flex-wrap gap-1">
-            {referenceOptions.map((opt) => (
-              <button
-                key={opt.value}
-                type="button"
-                className="rounded border px-2 py-0.5 font-mono text-xs hover:bg-muted"
-                onClick={() => insert(opt.value)}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
+          <Label>Expression</Label>
+          <Textarea
+            className="font-mono text-xs"
+            value={rawExpression}
+            onChange={(e) => setRawExpression(e.target.value)}
+            rows={3}
+            placeholder="e.g. count > 10"
+          />
+          <p className="text-xs text-muted-foreground">
+            For anything the Builder tab can't represent (OR logic, custom functions, etc).
+            Switching to Builder re-parses this text; if it can't be represented as conditions,
+            it stays here unchanged.
+          </p>
         </div>
       )}
-
-      <div className="space-y-1">
-        <Label className="text-xs">Insert an operator</Label>
-        <div className="flex flex-wrap gap-1">
-          {OPERATOR_SNIPPETS.map((op) => (
-            <button
-              key={op.label}
-              type="button"
-              className="rounded border px-2 py-0.5 text-xs hover:bg-muted"
-              onClick={() => insert(op.snippet)}
-            >
-              {op.label}
-            </button>
-          ))}
-        </div>
-      </div>
 
       <div className="space-y-1 text-xs text-muted-foreground">
         <p>If true: {ifTrue.length ? ifTrue.join(", ") : "(add via the + if true button)"}</p>
@@ -484,12 +590,29 @@ export function StepConfigSheet({
   const [retryDraft, setRetryDraft] = useState<RetryConfig>(DEFAULT_RETRY);
   const [timeoutDraft, setTimeoutDraft] = useState(DEFAULT_TIMEOUT_MS);
 
-  useEffect(() => {
+  // "Adjust state during render" (React's own pattern for this, not a
+  // workaround) instead of syncing via useEffect: an effect only runs
+  // AFTER the render that first mounts HttpForm/ConditionalForm/etc. with
+  // `key={step.id}`, so on the very render where `step` changes, those
+  // sub-forms would still mount reading the PREVIOUS (stale, possibly
+  // empty) `draft` -- their own useState initializers only run once at
+  // mount, so that stale snapshot sticks even after the effect fires a
+  // moment later. Comparing against a ref and updating draft synchronously
+  // in the render body (not in an effect) fixes it: React discards this
+  // render and immediately re-renders with the corrected draft *before*
+  // anything commits/paints, so the sub-forms mount with real values the
+  // first time, not one render behind. This was the actual cause of a
+  // reported bug where reopening an existing HTTP step showed an empty URL
+  // field (Method still showed "GET" only by coincidence -- that's also
+  // the empty-config fallback default).
+  const lastStepRef = useRef<BuilderStep | null>(null);
+  if (lastStepRef.current !== step) {
+    lastStepRef.current = step;
     setDraft(step?.config ?? {});
     setNameDraft(step?.name ?? "");
     setRetryDraft(step?.retry ?? DEFAULT_RETRY);
     setTimeoutDraft(step?.timeout_ms ?? DEFAULT_TIMEOUT_MS);
-  }, [step]);
+  }
 
   if (!step) return null;
 

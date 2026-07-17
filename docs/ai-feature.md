@@ -79,7 +79,8 @@ other than "a validated DAG or a clean failure." Tested in
 
 **Output is data, never code**: the generated DAG is validated then rendered/saved; nothing
 in the response is ever executed, matching the same "script steps run a sandboxed expression
-evaluator, never arbitrary code" invariant the engine already holds (`docs/engine.md`).
+evaluator, never arbitrary code" invariant the engine already holds — see
+[`docs/engine.md`](./engine.md)'s "Sandboxed expression evaluation" section.
 
 ## Scope revision: an interactive builder, not just a static preview
 
