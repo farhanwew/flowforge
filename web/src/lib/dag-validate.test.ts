@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { fail, ok, validateDag } from "./dag-validate";
+import { ok, validateDag } from "./dag-validate";
 import type { BuilderStep } from "./builder-state";
 
 function step(
@@ -22,7 +22,7 @@ describe("validateDag", () => {
   });
 
   it("rejects empty steps array", () => {
-    expect(validateDag([])).toEqual(fail(["At least one step is required."]));
+    expect(validateDag([]).errors.some((e) => e.includes("Add at least one step"))).toBe(true);
   });
 
   it("rejects duplicate step ids", () => {

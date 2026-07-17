@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useParams } from "react-router-dom";
 
 import { Badge } from "@/components/ui/badge";
@@ -6,9 +6,11 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DagCanvas } from "@/components/DagCanvas";
-import type { DagDefinition } from "@/components/DagCanvas";
+import type { DagDefinition, DagStep } from "@/components/DagCanvas";
 import { ErrorState, errorMessage } from "@/components/ErrorState";
 import { RunLogsSheet } from "@/components/RunLogsSheet";
+import { StepInfoDialog } from "@/components/StepInfoDialog";
+import type { StepInfo } from "@/components/StepInfoDialog";
 import { StatusBadge } from "@/components/StatusBadge";
 import { useRun } from "@/hooks/useRuns";
 import { useRunEvents } from "@/lib/useRunEvents";
@@ -19,6 +21,13 @@ export function LiveRunPage() {
   const run = useRun(runId);
   const { state: liveState, connection } = useRunEvents(runId);
   const [logsOpen, setLogsOpen] = useState(false);
+  const [clickedStep, setClickedStep] = useState<StepInfo | null>(null);
+
+  const stepsById = useMemo(() => {
+    const dagDef = run.data?.dag_definition as Record<string, unknown> | undefined;
+    const steps = (dagDef?.steps as DagStep[] | undefined) ?? [];
+    return new Map(steps.map((s) => [s.id, s]));
+  }, [run.data?.dag_definition]);
 
   if (run.isLoading) return <Skeleton className="h-96 w-full" />;
   if (run.isError) return <ErrorState message={errorMessage(run.error)} />;
@@ -68,11 +77,25 @@ export function LiveRunPage() {
           <DagCanvas
             dagDefinition={run.data.dag_definition as unknown as DagDefinition}
             stepStates={liveState.steps}
+            onNodeClick={(nodeId) => {
+              const s = stepsById.get(nodeId);
+              if (s) setClickedStep({
+                id: s.id, type: s.type,
+                config: (s as unknown as Record<string, unknown>).config as Record<string, unknown> ?? {},
+                depends_on: (s as unknown as Record<string, unknown>).depends_on as string[] ?? [],
+                status: liveState.steps?.[nodeId]?.status,
+              });
+            }}
           />
         </CardContent>
       </Card>
 
       <RunLogsSheet runId={runId} open={logsOpen} onOpenChange={setLogsOpen} />
+      <StepInfoDialog
+        step={clickedStep}
+        open={clickedStep !== null}
+        onOpenChange={(open) => !open && setClickedStep(null)}
+      />
     </div>
   );
 }

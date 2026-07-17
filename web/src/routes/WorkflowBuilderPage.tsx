@@ -101,6 +101,13 @@ function WorkflowBuilderInner() {
     secret: string;
     runAfterDismiss?: boolean;
   } | null>(null);
+  // saveWorkflow() throws a plain Error synchronously (DAG validation, not
+  // a mutation) -- react-query's mutation .error states never see it, so
+  // without this it fails completely silently: no dialog, no error, no
+  // sign anything happened (reported as "webhook URL/token popup doesn't
+  // show" -- the real cause was an invalid DAG, e.g. an HTTP step with no
+  // URL filled in yet, never even reaching the webhook-reveal step).
+  const [validationError, setValidationError] = useState<string | null>(null);
 
   const existingWorkflow = useWorkflow(isEditMode ? workflowId : null);
   const existingVersion = useCurrentVersion(isEditMode ? workflowId : null);
@@ -389,40 +396,55 @@ function WorkflowBuilderInner() {
   }
 
   async function onSave() {
-    const workflow = await saveWorkflow();
-    const result = await afterSave(workflow);
-    if (result) navigate(`/workflows/${result.id}`);
+    setValidationError(null);
+    try {
+      const workflow = await saveWorkflow();
+      const result = await afterSave(workflow);
+      if (result) navigate(`/workflows/${result.id}`);
+    } catch (e) {
+      setValidationError(errorMessage(e));
+    }
   }
 
   // Plain "Run" -- test the already-saved version as-is, without saving
   // whatever draft edits are currently in the canvas. Distinct from "Save &
   // Run" below, which persists the current draft first.
   async function onRunOnly() {
-    const run = await triggerRun.mutateAsync(workflowId ?? "");
-    navigate(`/runs/${run.id}`);
+    setValidationError(null);
+    try {
+      const run = await triggerRun.mutateAsync(workflowId ?? "");
+      navigate(`/runs/${run.id}`);
+    } catch (e) {
+      setValidationError(errorMessage(e));
+    }
   }
 
   async function onSaveAndRun() {
-    const workflow = await saveWorkflow();
-    // For webhooks, show the secret dialog first -- trigger run after
-    // dismissal. Only reachable when !isEditMode (afterSave short-circuits
-    // in edit mode before ever setting trigger.type === "webhook" here).
-    if (!isEditMode && trigger.type === "webhook") {
-      const secret = await rotateWebhookSecret.mutateAsync(workflow.id);
-      setWebhookReveal({
-        workflowId: workflow.id,
-        url: `${window.location.origin}/api/webhooks/${secret.webhook_token}`,
-        secret: secret.webhook_secret,
-        runAfterDismiss: true as const,
+    setValidationError(null);
+    try {
+      const workflow = await saveWorkflow();
+      // For webhooks, show the secret dialog first -- trigger run after
+      // dismissal. Only reachable when !isEditMode (afterSave short-circuits
+      // in edit mode before ever setting trigger.type === "webhook" here).
+      if (!isEditMode && trigger.type === "webhook") {
+        const secret = await rotateWebhookSecret.mutateAsync(workflow.id);
+        setWebhookReveal({
+          workflowId: workflow.id,
+          url: `${window.location.origin}/api/webhooks/${secret.webhook_token}`,
+          secret: secret.webhook_secret,
+          runAfterDismiss: true as const,
+        });
+        return;
+      }
+      await afterSave(workflow);
+      const { data, error } = await api.POST("/api/workflows/{workflow_id}/runs", {
+        params: { path: { workflow_id: workflow.id } },
       });
-      return;
+      if (error) throw error;
+      navigate(`/runs/${data.id}`);
+    } catch (e) {
+      setValidationError(errorMessage(e));
     }
-    await afterSave(workflow);
-    const { data, error } = await api.POST("/api/workflows/{workflow_id}/runs", {
-      params: { path: { workflow_id: workflow.id } },
-    });
-    if (error) throw error;
-    navigate(`/runs/${data.id}`);
   }
 
   const saveError =
@@ -444,7 +466,7 @@ function WorkflowBuilderInner() {
           {isEditMode ? `Edit workflow: ${existingWorkflow.data?.name}` : "New workflow"}
         </h1>
         <div className="flex items-center gap-2">
-          <Button variant="outline" onClick={onSave} disabled={isSaving || !name}>
+          <Button variant="outline" onClick={onSave} disabled={isSaving || !name || state.steps.length === 0}>
             {isSaving ? "Saving..." : "Save workflow"}
           </Button>
           {isEditMode && (
@@ -452,7 +474,7 @@ function WorkflowBuilderInner() {
               {triggerRun.isPending ? "Running..." : "Run"}
             </Button>
           )}
-          <Button onClick={onSaveAndRun} disabled={isSaving || !name}>
+          <Button onClick={onSaveAndRun} disabled={isSaving || !name || state.steps.length === 0}>
             {isSaving ? "Saving..." : "Save & Run"}
           </Button>
         </div>
@@ -472,6 +494,7 @@ function WorkflowBuilderInner() {
         </div>
       </div>
 
+      {validationError && <ErrorState message={validationError} />}
       {saveError && <ErrorState message={errorMessage(saveError)} />}
 
       <div className="grid grid-cols-3 gap-4">

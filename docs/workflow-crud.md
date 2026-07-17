@@ -73,13 +73,26 @@ sequenceDiagram
     API-->>EditorB: 409 Conflict
 ```
 
-## Versioning is copy-forward, never in-place
+## Versioning is copy-forward for edits, direct repoint for rollback
 
-A DAG-changing `PATCH` or a rollback always **inserts a new
-`workflow_versions` row** and repoints `workflows.current_version_id` —
-existing versions are never mutated. DAG-change detection canonicalizes
-(sorted-key JSON hash) before comparing, so a client re-submitting the same
-DAG with keys in a different order doesn't mint a spurious version.
+A DAG-changing `PATCH` always **inserts a new `workflow_versions` row** and
+repoints `workflows.current_version_id` at it — existing versions are never
+mutated. DAG-change detection canonicalizes (sorted-key JSON hash) before
+comparing, so a client re-submitting the same DAG with keys in a different
+order doesn't mint a spurious version.
+
+**Rollback is different (changed in branch 10 after user feedback):**
+`POST /workflows/{id}/rollback` repoints `current_version_id` directly at
+the target version's existing row — it does **not** copy-forward a new
+version. Versions stay just as immutable either way (nothing ever mutates
+a `WorkflowVersion.dag_definition` in place), and every `Run` still points
+at the exact version it actually executed via its own
+`workflow_version_id`, independent of where `current_version_id` points
+now — so a rollback moving the pointer backward doesn't make any run's
+history inaccurate. The original design (rollback copy-forwards too, same
+path as PATCH, `git revert`-style) is why `WorkflowVersion.source_version_id`
+exists — it's now unused by new rollbacks but stays in the schema/API for
+any historical rows created under the old behavior.
 
 ## Rate limiting
 
@@ -104,8 +117,8 @@ exists somewhere else; 404 doesn't distinguish "never existed" from
 This contract existed and was tested since branch 04, but had no UI caller until
 [`Prompts/08-workflow-completeness.md`](../Prompts/08-workflow-completeness.md) (items 2 and
 4): `WorkflowDetailPage` now lists version history with a "Roll back to this version" button
-per row (a rollback is just a `POST /workflows/{id}/rollback` that copy-forwards, so it goes
-through the exact same versioning path as any other DAG change — no parallel implementation),
+per row (`POST /workflows/{id}/rollback` — see "Versioning is copy-forward for edits, direct
+repoint for rollback" above for exactly what it does to `current_version_id`),
 and `/workflows/:id/edit` reuses the builder canvas, loading the existing `dag_definition` and
 trigger config into builder state and saving via `PATCH` with `expected_lock_version` — the
 same optimistic-concurrency contract diagrammed above, including the 409 path on a stale edit.

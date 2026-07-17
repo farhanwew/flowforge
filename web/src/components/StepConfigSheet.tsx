@@ -1,4 +1,4 @@
-import { X } from "lucide-react";
+import { Info, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { parseCurlCommand } from "@/lib/curl-parser";
 import type { BuilderStep, RetryConfig } from "@/lib/builder-state";
 import {
@@ -267,9 +268,11 @@ function DelayForm({
 function ScriptForm({
   config,
   onChange,
+  ancestors = [],
 }: {
   config: Record<string, unknown>;
   onChange: (config: Record<string, unknown>) => void;
+  ancestors?: AncestorStep[];
 }) {
   const [expression, setExpression] = useState(String(config.expression ?? ""));
 
@@ -278,16 +281,58 @@ function ScriptForm({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [expression]);
 
+  function insert(text: string) {
+    setExpression((prev) => prev + text);
+  }
+
+  const referenceOptions = ancestors.flatMap((a) =>
+    (OUTPUT_FIELDS_BY_TYPE[a.type] ?? []).map((field) => ({
+      label: `steps.${a.id}.output.${field}`,
+      value: `steps.${a.id}.output.${field}`,
+    })),
+  );
+
   return (
-    <div className="space-y-1">
-      <Label>Expression</Label>
+    <div className="space-y-2">
+      <div className="flex items-center gap-1.5">
+        <Label>Expression</Label>
+        <Tooltip>
+          <TooltipTrigger type="button">
+            <Info className="size-3 text-muted-foreground" />
+          </TooltipTrigger>
+          <TooltipContent side="right" className="max-w-xs">
+            <p className="font-medium text-xs">Access step outputs:</p>
+            <code className="text-[10px]">steps["id"]["output"]["field"]</code>
+            <p className="text-[10px] text-muted-foreground mt-1">Built-in functions: <code>str() int() float() len()</code></p>
+            <p className="text-[10px] text-muted-foreground">Built-in modules: <code>json</code> <code>datetime</code> <code>math</code> <code>re</code> <code>random</code></p>
+          </TooltipContent>
+        </Tooltip>
+      </div>
       <Textarea
         className="font-mono text-xs"
         value={expression}
         onChange={(e) => setExpression(e.target.value)}
         rows={4}
-        placeholder="A safe arithmetic/string expression -- no imports, no arbitrary code."
+        placeholder="e.g. json.dumps({'count': len(steps['fetch']['output']['body'])})"
       />
+
+      {referenceOptions.length > 0 && (
+        <div className="space-y-1">
+          <Label className="text-xs text-muted-foreground">Click to insert output field reference:</Label>
+          <div className="flex flex-wrap gap-1">
+            {referenceOptions.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                className="rounded border px-1.5 py-0.5 font-mono text-[10px] hover:bg-muted"
+                onClick={() => insert(opt.value)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -649,7 +694,7 @@ export function StepConfigSheet({
             <DelayForm key={step.id} config={draft} onChange={setDraft} />
           )}
           {step.type === "script" && (
-            <ScriptForm key={step.id} config={draft} onChange={setDraft} />
+            <ScriptForm key={step.id} config={draft} onChange={setDraft} ancestors={ancestors} />
           )}
           {step.type === "conditional" && (
             <ConditionalForm key={step.id} config={draft} onChange={setDraft} ancestors={ancestors} />

@@ -29,7 +29,7 @@ export function validateDag(steps: BuilderStep[]): ValidationResult {
 
   // Empty DAG
   if (steps.length === 0) {
-    errors.push("At least one step is required.");
+    errors.push("Add at least one step before saving. Click the + button next to the trigger node to add your first step.");
   }
 
   // Duplicate IDs

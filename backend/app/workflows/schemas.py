@@ -17,6 +17,13 @@ class WorkflowPatch(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=10_000)
     dag_definition: dict | None = None
+    # Manual enqueue-gate -- was exposed on WorkflowOut for reads since
+    # branch 08 but had no write path at all until now (see
+    # Prompts/10-trigger-ux.md: the list badge always read "Active"
+    # because nothing could ever set it otherwise). Deliberately separate
+    # from trigger config (schedules/webhooks) -- this is an
+    # all-triggers-off switch, not tied to any one trigger type.
+    is_active: bool | None = None
 
 
 class RollbackRequest(BaseModel):
@@ -53,6 +60,10 @@ class WorkflowOut(BaseModel):
     # the workflow-list page's derived Scheduled/Webhook/Manual-only badge.
     # See Prompts/10-trigger-ux.md.
     has_active_schedule: bool
+    # Has schedule row(s), but none currently active -- distinguishes
+    # "paused" from "never had a schedule" for the list badge (both would
+    # otherwise read identically as "Manual only").
+    has_paused_schedule: bool
 
 
 class WorkflowVersionOut(BaseModel):

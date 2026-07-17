@@ -15,8 +15,13 @@ type WorkflowOut = components["schemas"]["WorkflowOut"];
 // is_active badge (manual enqueue-gate, unrelated to trigger config). If a
 // workflow somehow has both a schedule and a webhook, the schedule wins the
 // display -- it's the more "actively wired" of the two possible signals.
+// has_paused_schedule matters here: without checking it, pausing a
+// schedule made this badge fall back to "Manual only" -- indistinguishable
+// from a workflow that never had a schedule, reading as if pausing had
+// silently deleted the trigger rather than just suspended it.
 function triggerLabel(wf: WorkflowOut): string {
   if (wf.has_active_schedule) return "Scheduled";
+  if (wf.has_paused_schedule) return "Scheduled (paused)";
   if (wf.webhook_token) return "Webhook";
   return "Manual only";
 }
