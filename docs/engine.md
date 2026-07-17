@@ -52,19 +52,28 @@ sequenceDiagram
 
     Worker->>DB: SELECT dag_definition FROM workflow_versions
     Worker->>DB: INSERT run_steps (status='pending') x N<br/>(tenant_scoped_session — RLS-correct)
+    Worker->>DB: INSERT execution_logs (run_started)<br/>(tenant_scoped_session)
 
     par dependency-driven execution
         Worker->>Worker: execute_dag() — one asyncio.Task per step,<br/>each awaits only its own predecessors
+    end
+
+    loop per step, the MOMENT it starts
+        Worker->>DB: UPDATE run_steps SET status='running', started_at<br/>(tenant_scoped_session)
+        Worker->>DB: SELECT pg_notify('run_<id>', payload)
+        Worker->>DB: INSERT execution_logs (step_started)
     end
 
     loop per step, the MOMENT its final status is known
         Worker->>DB: UPDATE run_steps SET status, output, error<br/>(tenant_scoped_session)
         Worker->>DB: SELECT pg_notify('run_<id>', payload)
         DB-->>Dash: LISTEN/NOTIFY delivers the payload
+        Worker->>DB: INSERT execution_logs (step_<status>)
     end
 
     Worker->>DB: UPDATE runs SET status=<final>, finished_at<br/>(admin connection)
     Worker->>DB: SELECT pg_notify('run_<id>', run_status payload)
+    Worker->>DB: INSERT execution_logs (run_<final_status>)<br/>(tenant_scoped_session)
 
     loop every 30s
         Worker->>DB: sweep stale heartbeats -> 'interrupted'
@@ -83,6 +92,31 @@ claim anything. So claiming runs on the **admin/owner connection**
 the busiest write path in the system — drops into a `tenant_scoped_session`,
 staying under RLS with the correct tenant rather than running the whole
 engine as superuser with the safety net off.
+
+## `execution_logs` content (branch 08)
+
+Branch 06 shipped the `execution_logs` table, its `GET /runs/{id}/logs` endpoint, and the
+`RunLogsSheet` UI — all correct, but nothing ever wrote a row: `_persist_step_result` only
+ever touched `run_steps`, despite a docstring on `runner.py` claiming otherwise. Branch 08
+(see [`Prompts/08-workflow-completeness.md`](../Prompts/08-workflow-completeness.md), item 1)
+fixed the actual write path and went a step further than originally scoped:
+
+- One `run_started` / `run_<final_status>` row bookending the whole run (`step_key=""`,
+  written via `_write_log(..., step_key=None, ...)`).
+- One `step_started` row per step, the moment it begins (needed a new `on_step_start`
+  callback on `execute_dag()` — none existed before this branch; fired once per step, right
+  before `_run_with_retry`, skipped steps excluded).
+- One `step_<status>` row per step on completion, with a type-specific message
+  (`_step_result_message()` — e.g. `"HTTP response received\nStatus: 200..."` for `http`,
+  `"waited Nms"` for `delay`) and structured `metadata` (output preview, attempts if retried,
+  error if failed).
+
+Level is `info` for `succeeded`/`skipped`/`step_started`/`run_started`, `error` for
+`failed`/`timed_out`/a failed `run_<final_status>`. All writes go through the same
+`tenant_scoped_session` as every other `run_steps` write — no separate/weaker-scoped path for
+logs. As a side effect, `run_steps.started_at` is now actually set (previously only
+`finished_at` was ever written), so a step visibly passes through `running` before reaching a
+final status in both the log stream and the DAG view's live status overlay.
 
 ## Why `pg_notify()`, not `NOTIFY`
 

@@ -214,6 +214,16 @@ fix is a materialized-view rollup (recomputed periodically), not an index —
 the same "index vs. rollup" fork every "aggregate over unbounded history"
 query eventually hits.
 
+### "Recent runs" on the health panel (branch 08)
+
+The health panel originally shipped as stat tiles only — no view of *what* is currently active,
+just aggregate counts. [`Prompts/08-workflow-completeness.md`](../Prompts/08-workflow-completeness.md)
+(item 11) added a short table underneath, reusing the existing `useRuns` hook with `limit: 8`
+and no filters — no new endpoint, since `GET /runs` (tenant-wide, cursor-paginated) already
+returns exactly this shape. Deliberately not wired to SSE/live-updating: it's a glance-level
+"what's recent," not a second live dashboard: refreshes on normal query staleness like the rest
+of the page.
+
 ## Frontend
 
 Vite + React + TS · Tailwind v4 + shadcn/ui (`table`, `card`, `badge`,

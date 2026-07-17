@@ -98,3 +98,14 @@ workflow id from another tenant is simply invisible under RLS, so the
 handler's normal "not found" path fires. A 403 would leak that the row
 exists somewhere else; 404 doesn't distinguish "never existed" from
 "exists, but not yours."
+
+## Frontend surfaces for rollback and edit (branch 08)
+
+This contract existed and was tested since branch 04, but had no UI caller until
+[`Prompts/08-workflow-completeness.md`](../Prompts/08-workflow-completeness.md) (items 2 and
+4): `WorkflowDetailPage` now lists version history with a "Roll back to this version" button
+per row (a rollback is just a `POST /workflows/{id}/rollback` that copy-forwards, so it goes
+through the exact same versioning path as any other DAG change — no parallel implementation),
+and `/workflows/:id/edit` reuses the builder canvas, loading the existing `dag_definition` and
+trigger config into builder state and saving via `PATCH` with `expected_lock_version` — the
+same optimistic-concurrency contract diagrammed above, including the 409 path on a stale edit.
