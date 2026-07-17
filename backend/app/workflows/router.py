@@ -23,7 +23,7 @@ from app.models import Run, RunStatus, TriggerType, Workflow, WorkflowVersion
 from app.workflows.cursor import InvalidCursorError, decode_cursor, encode_cursor
 from app.workflows.dag_diff import dag_changed
 from app.workflows.enqueue import WorkflowNotTriggerableError, enqueue_run
-from app.workflows.lookups import get_active_workflow_or_404
+from app.workflows.lookups import get_active_workflow_or_404, get_user_emails
 from app.workflows.rate_limit import rate_limit
 from app.workflows.schemas import (
     Page,
@@ -84,7 +84,8 @@ async def create_workflow(
     workflow.current_version_id = version.id
     await db.flush()
     await db.refresh(workflow)
-    return workflow_out(workflow)
+    emails = await get_user_emails(db, {principal.user_id})
+    return workflow_out(workflow, emails[principal.user_id])
 
 
 @router.get("/workflows", response_model=Page[WorkflowOut])
@@ -114,7 +115,10 @@ async def list_workflows(
     has_more = len(rows) > limit
     rows = rows[:limit]
     next_cursor = encode_cursor(rows[-1].created_at, rows[-1].id) if has_more and rows else None
-    return Page(items=[workflow_out(w) for w in rows], next_cursor=next_cursor)
+    emails = await get_user_emails(db, {w.created_by for w in rows})
+    return Page(
+        items=[workflow_out(w, emails[w.created_by]) for w in rows], next_cursor=next_cursor
+    )
 
 
 @router.get("/workflows/{workflow_id}", response_model=WorkflowOut)
@@ -124,7 +128,8 @@ async def get_workflow(
     db: AsyncSession = Depends(get_tenant_db),
 ) -> WorkflowOut:
     workflow = await get_active_workflow_or_404(db, workflow_id)
-    return workflow_out(workflow)
+    emails = await get_user_emails(db, {workflow.created_by})
+    return workflow_out(workflow, emails[workflow.created_by])
 
 
 @router.post(
@@ -143,7 +148,7 @@ async def trigger_run(
         run = await enqueue_run(db, workflow, TriggerType.MANUAL)
     except WorkflowNotTriggerableError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    return run_out(run)
+    return run_out(run, workflow.name, 0)  # version isn't minted yet for this run
 
 
 @router.patch("/workflows/{workflow_id}", response_model=WorkflowOut)
@@ -207,7 +212,8 @@ async def patch_workflow(
         ) from exc
 
     await db.refresh(workflow)
-    return workflow_out(workflow)
+    emails = await get_user_emails(db, {workflow.created_by})
+    return workflow_out(workflow, emails[workflow.created_by])
 
 
 @router.delete("/workflows/{workflow_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -244,7 +250,10 @@ async def list_versions(
     has_more = len(rows) > limit
     rows = rows[:limit]
     next_cursor = str(rows[-1].version_number) if has_more and rows else None
-    return Page(items=[version_out(v) for v in rows], next_cursor=next_cursor)
+    emails = await get_user_emails(db, {v.created_by for v in rows})
+    return Page(
+        items=[version_out(v, emails[v.created_by]) for v in rows], next_cursor=next_cursor
+    )
 
 
 @router.post("/workflows/{workflow_id}/rollback", response_model=WorkflowOut)
@@ -285,7 +294,8 @@ async def rollback_workflow(
         ) from exc
 
     await db.refresh(workflow)
-    return workflow_out(workflow)
+    emails = await get_user_emails(db, {workflow.created_by})
+    return workflow_out(workflow, emails[workflow.created_by])
 
 
 @router.get("/workflows/{workflow_id}/runs", response_model=Page[RunOut])
@@ -302,7 +312,12 @@ async def list_runs(
     _rl: None = Depends(rate_limit),
 ) -> Page[RunOut]:
     await get_active_workflow_or_404(db, workflow_id)
-    stmt = select(Run).where(Run.workflow_id == workflow_id)
+    stmt = (
+        select(Run, Workflow.name, WorkflowVersion.version_number)
+        .join(Workflow, Run.workflow_id == Workflow.id)
+        .outerjoin(WorkflowVersion, Run.workflow_version_id == WorkflowVersion.id)
+        .where(Run.workflow_id == workflow_id)
+    )
     if status_filter is not None:
         stmt = stmt.where(Run.status == status_filter)
     if trigger_type is not None:
@@ -320,8 +335,14 @@ async def list_runs(
             _keyset_older_than(Run.created_at, Run.id, cursor_created_at, cursor_id)
         )
     stmt = stmt.order_by(Run.created_at.desc(), Run.id.desc()).limit(limit + 1)
-    rows = list((await db.execute(stmt)).scalars().all())
+    rows = list((await db.execute(stmt)).all())
     has_more = len(rows) > limit
     rows = rows[:limit]
-    next_cursor = encode_cursor(rows[-1].created_at, rows[-1].id) if has_more and rows else None
-    return Page(items=[run_out(r) for r in rows], next_cursor=next_cursor)
+    if rows:
+        next_cursor = encode_cursor(rows[-1][0].created_at, rows[-1][0].id) if has_more else None
+    else:
+        next_cursor = None
+    return Page(
+        items=[run_out(r, wf_name, vn or 0) for r, wf_name, vn in rows],
+        next_cursor=next_cursor,
+    )

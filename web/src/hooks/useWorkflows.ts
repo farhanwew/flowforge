@@ -8,6 +8,10 @@ type WorkflowCreateBody = NonNullable<
   paths["/api/workflows"]["post"]["requestBody"]
 >["content"]["application/json"];
 
+type WorkflowPatchBody = NonNullable<
+  paths["/api/workflows/{workflow_id}"]["patch"]["requestBody"]
+>["content"]["application/json"];
+
 export function useWorkflows(params: { name?: string; cursor?: string; limit?: number } = {}) {
   return useQuery({
     queryKey: queryKeys.workflows(params),
@@ -47,6 +51,26 @@ export function useCreateWorkflow() {
   });
 }
 
+/** Edit path -- copy-forward versioning, same as rollback (branch 04):
+ * PATCH never mutates an existing version in place, it mints a new one.
+ * expected_lock_version enforces optimistic concurrency. */
+export function useUpdateWorkflow(workflowId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: WorkflowPatchBody) => {
+      const { data, error } = await api.PATCH("/api/workflows/{workflow_id}", {
+        params: { path: { workflow_id: workflowId } },
+        body,
+      });
+      if (error) throw error;
+      return data;
+    },
+    onSuccess: (data) => {
+      queryClient.setQueryData(queryKeys.workflow(workflowId), data);
+    },
+  });
+}
+
 /** `current_version_id` always points at the most-recently-minted version
  * (copy-forward versioning never mutates in place -- Prompts/04), which is
  * also always the highest version_number. The versions list is ordered
@@ -63,5 +87,55 @@ export function useCurrentVersion(workflowId: string | null) {
       return data.items[0] ?? null;
     },
     enabled: workflowId !== null,
+  });
+}
+
+/** Full version history, not just the current one -- powers the rollback
+ * UI (Prompts/08-workflow-completeness.md item 2). */
+export function useWorkflowVersions(workflowId: string | null) {
+  return useQuery({
+    queryKey: [...queryKeys.workflow(workflowId ?? ""), "versions"],
+    queryFn: async () => {
+      const { data, error } = await api.GET("/api/workflows/{workflow_id}/versions", {
+        params: { path: { workflow_id: workflowId! }, query: { limit: 50 } },
+      });
+      if (error) throw error;
+      return data;
+    },
+    enabled: workflowId !== null,
+  });
+}
+
+export function useRollback(workflowId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (targetVersion: number) => {
+      const { data, error } = await api.POST("/api/workflows/{workflow_id}/rollback", {
+        params: { path: { workflow_id: workflowId } },
+        body: { target_version: targetVersion },
+      });
+      if (error) throw error;
+      return data;
+    },
+    onSuccess: (data) => {
+      queryClient.setQueryData(queryKeys.workflow(workflowId), data);
+      void queryClient.invalidateQueries({ queryKey: [...queryKeys.workflow(workflowId), "versions"] });
+      void queryClient.invalidateQueries({ queryKey: [...queryKeys.workflow(workflowId), "current-version"] });
+    },
+  });
+}
+
+export function useDeleteWorkflow() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (workflowId: string) => {
+      const { error } = await api.DELETE("/api/workflows/{workflow_id}", {
+        params: { path: { workflow_id: workflowId } },
+      });
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.workflows() });
+    },
   });
 }

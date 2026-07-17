@@ -18,6 +18,12 @@ interface TriggerConfigSheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSave: (trigger: TriggerConfig) => void;
+  /** Edit-existing-workflow mode: display only. Correctly reconciling a
+   * changed schedule (new row vs. PATCH the existing one) against what
+   * else might reference it is real complexity intentionally out of scope
+   * for this phase -- see Prompts/08-workflow-completeness.md item 4 and
+   * WorkflowBuilderPage's load-effect comment. */
+  readOnly?: boolean;
 }
 
 export function TriggerConfigSheet({
@@ -25,6 +31,7 @@ export function TriggerConfigSheet({
   open,
   onOpenChange,
   onSave,
+  readOnly,
 }: TriggerConfigSheetProps) {
   const [type, setType] = useState<TriggerConfig["type"]>(trigger.type);
   const [cronExpr, setCronExpr] = useState(
@@ -59,9 +66,19 @@ export function TriggerConfigSheet({
           <SheetTitle>How should this workflow be triggered?</SheetTitle>
         </SheetHeader>
         <div className="mt-2 flex-1 space-y-4 px-4 pb-4">
+          {readOnly && (
+            <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+              Trigger settings can't be changed while editing an existing workflow yet. Manage
+              schedules from the workflow's own page instead.
+            </p>
+          )}
           <div className="space-y-1">
             <Label>Trigger type</Label>
-            <Select value={type} onValueChange={(v) => v && setType(v as TriggerConfig["type"])}>
+            <Select
+              value={type}
+              onValueChange={(v) => v && setType(v as TriggerConfig["type"])}
+              disabled={readOnly}
+            >
               <SelectTrigger>
                 <SelectValue />
               </SelectTrigger>
@@ -88,11 +105,16 @@ export function TriggerConfigSheet({
                   onChange={(e) => setCronExpr(e.target.value)}
                   placeholder="0 * * * *"
                   className="font-mono"
+                  disabled={readOnly}
                 />
               </div>
               <div className="space-y-1">
                 <Label>Timezone</Label>
-                <Input value={timezone} onChange={(e) => setTimezone(e.target.value)} />
+                <Input
+                  value={timezone}
+                  onChange={(e) => setTimezone(e.target.value)}
+                  disabled={readOnly}
+                />
               </div>
             </>
           )}
@@ -104,9 +126,11 @@ export function TriggerConfigSheet({
             </p>
           )}
 
-          <Button className="w-full" onClick={handleSave}>
-            Done
-          </Button>
+          {!readOnly && (
+            <Button className="w-full" onClick={handleSave}>
+              Done
+            </Button>
+          )}
         </div>
       </SheetContent>
     </Sheet>

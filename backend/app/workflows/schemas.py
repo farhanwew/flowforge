@@ -32,6 +32,19 @@ class WorkflowOut(BaseModel):
     is_active: bool
     created_at: datetime
     updated_at: datetime
+    # Prompts/08-workflow-completeness.md item 9: created_by existed in the
+    # DB (branch 01) but was never exposed here. created_by_email resolves
+    # it to something a UI can actually display, rather than a raw UUID.
+    created_by: str
+    created_by_email: str
+    # The token is a public routing identifier (the /webhooks/{token} URL
+    # segment) -- safe to return from GET, unlike webhook_secret, which is
+    # only ever returned once, immediately after
+    # POST .../webhook-secret/rotate (see app/triggers/webhooks_router.py).
+    # Exposed so the edit UI can tell "this workflow already has a webhook"
+    # without needing to rotate (and invalidate) the existing one just to
+    # find out. Prompts/08-workflow-completeness.md item 4.
+    webhook_token: str | None
 
 
 class WorkflowVersionOut(BaseModel):
@@ -39,6 +52,7 @@ class WorkflowVersionOut(BaseModel):
     version_number: int
     dag_definition: dict
     created_by: str
+    created_by_email: str
     source_version_id: str | None
     created_at: datetime
 
@@ -53,6 +67,11 @@ class RunOut(BaseModel):
     finished_at: datetime | None
     error: str | None
     created_at: datetime
+    # Resolved via join in the serializer (app/workflows/serializers.py) so
+    # the run history table can show human-readable names without the
+    # frontend making N+1 round-trips per run.
+    workflow_name: str = ""
+    version_number: int = 0
 
 
 class Page[T](BaseModel):

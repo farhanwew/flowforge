@@ -9,4 +9,5 @@ export const queryKeys = {
   runSteps: (id: string) => ["run", id, "steps"] as const,
   runLogs: (id: string, params?: unknown) => ["run", id, "logs", params] as const,
   healthSummary: () => ["health-summary"] as const,
+  users: () => ["users"] as const,
 };

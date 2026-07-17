@@ -158,7 +158,9 @@ async def test_execute_claimed_run_completes_and_notifies(admin_session: AsyncSe
     step_statuses = (
         (
             await admin_session.execute(
-                text("SELECT step_key, status FROM run_steps WHERE run_id = :run_id"),
+                text(
+                    "SELECT step_key, status, started_at FROM run_steps WHERE run_id = :run_id"
+                ),
                 {"run_id": str(run_id)},
             )
         )
@@ -167,12 +169,47 @@ async def test_execute_claimed_run_completes_and_notifies(admin_session: AsyncSe
     )
     statuses = {row["step_key"]: row["status"] for row in step_statuses}
     assert statuses == {"a": "succeeded", "b": "succeeded"}
+    # Prompts/08-workflow-completeness.md item 3: started_at used to never
+    # be set by anything, so per-step duration had no data to compute from.
+    assert all(row["started_at"] is not None for row in step_statuses)
 
     # At least one per-step notification and the final run-status notification
     # arrived — proves pg_notify (not bare NOTIFY, which would have errored
-    # on bind params) actually fired.
+    # on bind params) actually fired. A step also passes through a 'running'
+    # delta before its final one, not just invisible-then-done.
+    assert any(n.get("step_key") == "a" and n.get("status") == "running" for n in notifications)
     assert any(n.get("step_key") == "a" for n in notifications)
     assert any(n.get("run_status") == "succeeded" for n in notifications)
+
+
+async def test_execute_claimed_run_writes_execution_logs(admin_session: AsyncSession) -> None:
+    """Prompts/08-workflow-completeness.md item 1: execution_logs was never
+    actually written by anything despite the table/API/UI existing since
+    branch 01/06 -- this pins the fix (one row per step completion)."""
+    tenant_id, run_id = await _make_pending_run(admin_session)
+    await claim_pending_run()
+    await execute_claimed_run(run_id)
+    await admin_session.commit()
+
+    rows = (
+        (
+            await admin_session.execute(
+                text(
+                    "SELECT step_key, level, message FROM execution_logs "
+                    "WHERE run_id = :run_id ORDER BY step_key"
+                ),
+                {"run_id": str(run_id)},
+            )
+        )
+        .mappings()
+        .all()
+    )
+    by_step = {row["step_key"]: row for row in rows}
+    # "" holds the run-level start/finish bookend logs (step_key=None ->
+    # written as "") added alongside the per-step rows this test pins.
+    assert set(by_step) == {"", "a", "b"}
+    assert by_step["a"]["level"] == "info"
+    assert "waited" in by_step["a"]["message"]
 
 
 async def test_sweep_marks_stale_heartbeat_as_interrupted(admin_session: AsyncSession) -> None:

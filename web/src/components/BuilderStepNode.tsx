@@ -1,8 +1,9 @@
 import { Handle, Position } from "@xyflow/react";
-import { Check, Trash2, X } from "lucide-react";
+import { Check, Globe, Trash2, X } from "lucide-react";
 
 import { AddStepPopoverButton } from "@/components/AddStepPopoverButton";
 import { Button } from "@/components/ui/button";
+import { STEP_TYPE_ICON } from "@/lib/step-icons";
 import { cn } from "@/lib/utils";
 
 export interface BuilderStepNodeData {
@@ -17,6 +18,7 @@ export interface BuilderStepNodeData {
 
 export function BuilderStepNode({ data }: { data: BuilderStepNodeData }) {
   const isConditional = data.stepType === "conditional";
+  const Icon = STEP_TYPE_ICON[data.stepType] ?? Globe;
 
   return (
     <div className="relative">
@@ -30,7 +32,9 @@ export function BuilderStepNode({ data }: { data: BuilderStepNodeData }) {
           data.isSelected && "border-primary ring-2 ring-primary/40",
         )}
       >
-        <span className="text-xs uppercase text-muted-foreground">{data.stepType}</span>
+        <span className="flex items-center gap-1 text-xs uppercase text-muted-foreground">
+          <Icon className="size-3" /> {data.stepType}
+        </span>
         <span className="truncate text-sm font-medium">{data.stepName || data.stepId}</span>
       </button>
 

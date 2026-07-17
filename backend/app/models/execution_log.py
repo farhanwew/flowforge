@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import ForeignKey, Index, Text
-from sqlalchemy.dialects.postgresql import TIMESTAMP, UUID
+from sqlalchemy.dialects.postgresql import JSONB, TIMESTAMP, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, pg_enum
@@ -40,3 +40,10 @@ class ExecutionLog(Base):
     step_key: Mapped[str] = mapped_column(Text, nullable=False)
     level: Mapped[LogLevel] = mapped_column(pg_enum(LogLevel, "log_level"), nullable=False)
     message: Mapped[str] = mapped_column(Text, nullable=False)
+    # Structured per-step metadata: HTTP status/timing/size, delay duration,
+    # script result, conditional branch -- one column, schema enforced at the
+    # application layer (worker runner), not by Postgres CHECK constraints,
+    # since the shape varies by step type. See Prompts/08-workflow-completeness.md.
+    # Named log_metadata, not metadata -- "metadata" is reserved by SQLAlchemy's
+    # DeclarativeBase (inherited from MetaData).
+    log_metadata: Mapped[dict | None] = mapped_column("metadata", JSONB, nullable=True)

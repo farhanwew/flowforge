@@ -65,6 +65,16 @@ Enforced by a route dependency (`require(Permission.X)`), never by the UI.
 | Editor | ✅ | ✅ | ✅ | |
 | Admin  | ✅ | ✅ | ✅ | ✅ |
 
+`user:manage` was defined and granted from the start, but had no route checking for it until
+[`Prompts/08-workflow-completeness.md`](../Prompts/08-workflow-completeness.md) (item 13):
+`POST /users` and `GET /users` (`backend/app/auth/user_router.py`), both gated by
+`require(Permission.USER_MANAGE)` and tenant-scoped like everything else. An Admin sets the
+new user's password directly at creation time — there's no email/SMTP infrastructure in this
+take-home to support an invite-link flow, so this follows the same direct-assignment pattern
+`app/seed.py` already uses. Frontend: an admin-only `/users` page (nav entry gated on
+`role === "admin"`, same pattern as other role-gated UI) listing tenant users with a create
+form.
+
 ## The 3 edge cases this was built against
 
 1. **Tenant spoofing** — `tenant_id` is read only from the verified JWT
@@ -73,6 +83,45 @@ Enforced by a route dependency (`require(Permission.X)`), never by the UI.
 2. **Expired / tampered / replayed token** — signature + expiry verified on
    every request (`decode_access_token`); refresh tokens are rotated and the
    old one revoked in the same transaction that validates it, so a replayed
-   refresh token can never succeed even under a race.
+   refresh token can never succeed even under a race — this holds server-side
+   and is correct. It surfaced a client-side race, not a server one (see
+   below): a legitimate client can end up sending its *own already-rotated*
+   token, indistinguishable server-side from a real replay, and get logged
+   out for something that wasn't an attack.
 3. **Privilege escalation** — `require(Permission.X)` 403s server-side
    regardless of what the UI shows or hides.
+
+## The refresh-token race that caused a false "auto-logout" on rapid reload
+
+Found in branch 08 ([`Prompts/08-workflow-completeness.md`](../Prompts/08-workflow-completeness.md),
+item 12). Two page loads within the same short window (e.g. a hot-reload dev cycle, or a user
+double-navigating) each fire a silent `refresh()` on mount, reading the *same* refresh token
+from `localStorage`. If load A's request completes server-side (token rotated: old one revoked,
+new pair issued) but the browser tears down before A's `fetch` resolves (navigation aborted it
+client-side), load B still holds the old, now-revoked token and sends it too. The server
+correctly rejects it — single-use rotation working exactly as designed — but `AuthProvider`'s
+catch handler treats any refresh failure as "session is gone," wipes `localStorage`, and logs
+the user out, even though a valid session (A's new pair) exists just fine server-side.
+
+This is a client-side coordination problem, not a server-side security gap — nothing wrong with
+`refresh_tokens` rotation semantics. Fixed with a module-level in-flight guard in
+`web/src/lib/auth-context.tsx`:
+
+```ts
+let _refreshInFlight: Promise<string | null> | null = null;
+
+const refresh = useCallback(async (): Promise<string | null> => {
+  if (_refreshInFlight) return _refreshInFlight;
+  // ... issue the request, store it in _refreshInFlight, await it, clear it in `finally`
+}, [applyToken]);
+```
+
+A second `refresh()` call while one is already in flight awaits the *same* promise instead of
+firing a second request with a token that's about to be (or already has been) rotated out from
+under it. Only one `/auth/refresh` call ever goes out per token, so the server never has a
+legitimate replay to reject in the first place.
+
+An earlier design considered fixing this server-side — a `replaced_by_id` chain on
+`refresh_tokens` with a grace window that tolerates a request against an already-rotated (but
+recently-so) token — but that solves a problem the client-side fix already removes, at the cost
+of weakening the single-use invariant for every client, not just the racing one. Not built.
