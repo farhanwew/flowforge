@@ -7,10 +7,11 @@
 > format as if it were a teammate's PR.
 
 **Files under review:** `backend/app/main.py`, `backend/app/config.py`,
-`web/src/components/StepConfigSheet.tsx`
-**Summary verdict:** _Comment_ — no blockers for a local-only walking skeleton, but the
-`main.py`/`config.py` findings had to be resolved before the API is exposed beyond
-`localhost`, and the `StepConfigSheet.tsx` finding was a real, user-visible correctness bug.
+`web/src/components/StepConfigSheet.tsx`, plus a full-codebase pass (auth/RLS, workflow
+CRUD/triggers, DAG engine/worker, frontend state) on branch `review/full-codebase-audit`.
+**Summary verdict:** _Request changes_ — findings 1-3 are resolved. Findings 4-19 (the
+full-codebase pass) are newly logged, unresolved, ranked by severity; 6 and 7 are the ones
+I'd block a real PR on.
 
 ---
 
@@ -112,6 +113,133 @@ const [url, setUrl] = useState(String(config.url ?? ""));
   depends on a parent's `useEffect`-synced state, check *simultaneity*, not just presence —
   "does the sync exist" is the wrong question; "can the child ever mount before the sync
   effect has run at least once for this value" is the right one.
+
+---
+
+## 🟠 High — full-codebase pass (`review/full-codebase-audit`, unresolved)
+
+**4. Concurrent DAG-changing writes can 500 instead of 409** (`backend/app/workflows/router.py`,
+`_next_version_number` + `patch_workflow`/`rollback_workflow`)
+Two concurrent `PATCH`/`rollback` calls on the same workflow can both read the same
+`max(version_number)` before either commits, so both `INSERT` the same next version number.
+`workflow_versions` has a unique constraint on `(workflow_id, version_number)`, so the second
+`INSERT` raises `IntegrityError` — uncaught (only `StaleDataError` is handled) — and the
+client gets a bare 500 instead of the documented 409.
+**Fix:** catch `IntegrityError` on this insert too (or allocate the version number inside the
+same `SELECT ... FOR UPDATE`-guarded transaction as the `lock_version` check).
+
+**5. One failing schedule fire crashes the entire worker** (`backend/app/worker/scheduler.py`,
+`backend/app/worker/main.py` `_scheduler_loop`)
+`last_fired_at` is committed for every due schedule before any of them are enqueued. The
+per-schedule enqueue loop only catches `WorkflowNotTriggerableError` — any other exception
+propagates out of `_scheduler_loop`, which has no try/except and runs inside the same
+`asyncio.TaskGroup` as `_poll_loop`/`_sweep_loop`. One bad schedule takes down run execution
+and stale-run sweeping for every tenant, and every schedule already marked "fired" earlier in
+that tick loses that window permanently (next tick's baseline is the new `last_fired_at`).
+**Fix:** wrap each `enqueue_run` call in its own try/except logging-and-continuing, and wrap
+`_scheduler_loop`'s body so a tick-level failure can't cancel the sibling loops.
+
+---
+
+## 🟡 Medium — full-codebase pass (unresolved)
+
+**6. React Query invalidation never matches parametrized list queries**
+(`web/src/lib/query-keys.ts`, `useWorkflows.ts`, `useRuns.ts`, `useTriggerSetup.ts`)
+`queryKeys.workflows()`/`.runs()`/`.upcomingSchedules()` default `params` to `undefined`, but
+every real caller passes a concrete object (`useWorkflows({limit:50})` → cached key
+`["workflows", {limit:50}]`). `invalidateQueries({queryKey: ["workflows", undefined]})`
+structurally can't partial-match a populated object at that position — it's a silent no-op,
+not a typo. Concretely: creating/deleting a workflow doesn't refresh `WorkflowListPage`;
+triggering a run doesn't refresh `HealthPanelPage`'s recent-runs table; toggling a schedule
+doesn't refresh its upcoming-schedules list. Masked in most places by `staleTime: 0` +
+refetch-on-remount, but visible on pages that stay mounted (e.g. "Run now" on the health
+panel doesn't update the table in place).
+**Fix:** query-key factories should omit the trailing element entirely when no params are
+given, or invalidation should pass `{ queryKey: ["workflows"], exact: false }`.
+
+**7. Sync expression eval can stall the worker event loop and defeats its own step timeout**
+(`backend/app/engine/steps.py` `run_conditional`/`run_script`, `backend/app/engine/executor.py`)
+`evaluate_expression()` runs synchronously with no `await` inside; `asyncio.wait_for`'s
+per-step timeout can only be delivered at an `await` point, so a CPU-heavy expression (e.g. a
+large nested comprehension `simpleeval` still permits) can't actually be cancelled by its own
+`timeout_ms`, and blocks every other concurrently-running step (and the heartbeat loop) on
+that worker while it runs.
+**Fix:** run `evaluate_expression` via `asyncio.to_thread`.
+
+**8. `DagCanvas` overwrites a manually-dragged node position on the next SSE event**
+(`web/src/components/DagCanvas.tsx`)
+`nodesDraggable={true}` lets a user reposition a node during a live run; the effect that syncs
+`styledNodes` on every `stepStates` change calls `setNodes(styledNodes)` unconditionally,
+recomputed from the fixed dagre layout — the drag is lost on the next status delta. Only
+reachable on `LiveRunPage` (the only caller that passes `stepStates`).
+**Fix:** `nodesDraggable={false}` (it's a read-only status view), or merge status into existing
+node positions instead of replacing wholesale.
+
+**9. Auth bootstrap redirects to `/login` before the silent refresh resolves**
+(`web/src/components/RequireAuth.tsx`, `web/src/lib/auth-context.tsx`)
+`isAuthenticated` is `accessToken !== null`, and `accessToken` starts `null` until the
+mount-only `refresh()` effect resolves. `RequireAuth` reads this synchronously on first render
+and navigates to `/login` immediately, then bounces back once refresh succeeds. Every reload
+of an already-logged-in session flashes the login page and adds a spurious history entry —
+worse than cosmetic on a slow connection, where the user sits on the login screen for the
+duration of the refresh call. (Overlaps `docs/ux-audit.md` #1, filed there as a visual flash;
+this is the same root cause but the bounce is a real navigation/history correctness issue,
+not just cosmetic.)
+**Fix:** add an `isBootstrapping` flag to `AuthContextValue`; `RequireAuth` renders a loading
+state instead of redirecting while it's true.
+
+**10. Role/permission changes don't revoke already-issued access tokens**
+(`backend/app/auth/dependencies.py`, `backend/app/auth/user_router.py`)
+`Principal.role` comes straight from the JWT claim and is never re-checked against the DB
+except on `/auth/me`. Demoting or deleting a user leaves their existing access token fully
+functional at the old permission level until it naturally expires (~15 min default).
+**Fix:** either shorten the access-token TTL further, or add a DB re-check (role/existence) on
+`require()` for at least the write-permission paths.
+
+**11. Webhook requests can be replayed verbatim within the 5-minute signature window**
+(`backend/app/triggers/webhook_signing.py`)
+`verify()` checks timestamp freshness and HMAC validity, but there's no nonce/seen-signature
+tracking and `enqueue_run` has no idempotency check — a captured `(body, signature,
+timestamp)` triple can be POSTed repeatedly (not just with a swapped timestamp) for up to 5
+minutes, each call enqueuing a new run.
+**Fix:** track recently-seen signatures (even an in-memory TTL cache scoped to the replay
+window) and reject exact repeats.
+
+---
+
+## 🔵 Low — full-codebase pass (unresolved, lower priority)
+
+**12.** Login has a timing side-channel (`backend/app/auth/router.py`) — `verify_password`
+(slow, argon2) only runs when the tenant+email exist, so response latency leaks whether a
+tenant_slug/email pair is valid. Fix: run a dummy hash comparison on the not-found paths too.
+
+**13.** No minimum password strength enforced (`backend/app/auth/schemas.py`,
+`user_router.py`) — `min_length=1` is the only constraint on any password field.
+
+**14.** TOCTOU race in the "last admin" deletion guard (`backend/app/auth/user_router.py`) —
+two concurrent deletes of two different admins can both pass the "another admin exists" check
+before either commits, leaving a tenant with zero admins.
+
+**15.** `GET /workflows/{id}/versions` is missing the rate-limit dependency `docs/workflow-crud.md`
+documents it as having (`backend/app/workflows/router.py`).
+
+**16.** `rollback_workflow` has no `expected_lock_version` check, unlike `patch_workflow` —
+a stale view can roll back and silently clobber a more recent edit with no 409
+(`backend/app/workflows/router.py`, `backend/app/workflows/schemas.py`).
+
+**17.** `RetryConfig.max_delay_ms` is never applied to the *first* retry delay, only capping
+growth from the second attempt onward — `backoff: "fixed"` never applies the cap at all
+(`backend/app/engine/executor.py`).
+
+**18.** A step listed in both a conditional's `if_true` and `if_false` is always skipped
+regardless of which branch actually fires — the validator doesn't check the two lists are
+disjoint (`backend/app/engine/validator.py`, `backend/app/engine/executor.py`).
+
+**19.** Latent, not currently reachable: `LiveRunPage`/`WorkflowBuilderPage` don't reset
+local state when their route param (`runId`/`workflowId`) changes without a remount — no
+in-app navigation currently goes param-to-param on either route, so this doesn't fire today,
+but neither component is defensive against it (`useRunEvents.ts`, `WorkflowBuilderPage.tsx`
+`loadedRef`). Fix: `key={runId}`/`key={workflowId}` on the route element.
 
 ---
 
