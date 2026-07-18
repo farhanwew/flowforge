@@ -115,13 +115,9 @@ export function RunHistoryPage() {
                     </Button>
                     {canEdit && TERMINAL_STATUSES.has(run.status) && (
                       <DropdownMenu>
-                        <DropdownMenuTrigger
-                          render={
-                            <Button variant="ghost" size="icon">
-                              <MoreHorizontal className="size-4" />
-                            </Button>
-                          }
-                        />
+                        <DropdownMenuTrigger>
+                          <MoreHorizontal className="size-4" />
+                        </DropdownMenuTrigger>
                         <DropdownMenuContent>
                           <DropdownMenuItem
                             variant="destructive"

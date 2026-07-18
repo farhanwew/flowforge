@@ -101,7 +101,7 @@ function RenameDialog({
 
 export function WorkflowListPage() {
   const pagination = useCursorPagination();
-  const { data, isLoading, isError, error } = useWorkflows({ cursor: pagination.cursor, limit: 20 });
+  const { data, isLoading, isError, error } = useWorkflows({ cursor: pagination.cursor, limit: 10  });
   const { role } = useAuth();
   const canCreate = role === "editor" || role === "admin";
   const canEdit = role === "editor" || role === "admin";
@@ -157,13 +157,9 @@ export function WorkflowListPage() {
                   {(canEdit || canDelete) && (
                     <TableCell className="w-8">
                       <DropdownMenu>
-                        <DropdownMenuTrigger
-                          render={
-                            <Button variant="ghost" size="icon">
-                              <MoreHorizontal className="size-4" />
-                            </Button>
-                          }
-                        />
+                        <DropdownMenuTrigger>
+                          <MoreHorizontal className="size-4" />
+                        </DropdownMenuTrigger>
                         <DropdownMenuContent>
                           {canEdit && (
                             <DropdownMenuItem onClick={() => setRenameTarget(wf)}>
