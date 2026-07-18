@@ -20,7 +20,7 @@ See `CONTEXT.md`. Never use: account/org/company/workspace (say **Tenant**), pip
 cd backend
 uv sync
 uv run alembic upgrade head              # migrations (uses ADMIN_DATABASE_URL)
-uv run python -m app.seed                # sample data
+uv run python -m app.seed                # sample data (idempotent)
 uv run uvicorn app.main:app --reload     # API at :8000
 uv run python -m app.worker.main         # worker
 uv run pytest                            # full suite
@@ -33,17 +33,28 @@ npm install
 npm run dev                # :5173, proxies /api → :8000
 npm run test               # vitest
 npm run typecheck          # tsc -b --noEmit
-npm run lint               # eslint
 npm run build              # tsc -b && vite build
 npm run typegen            # openapi-typescript openapi.json → src/api/schema.d.ts
 
 # ── Type contract update (order matters) ──
+# Needs DATABASE_URL + ADMIN_DATABASE_URL + JWT_SECRET_KEY env vars
 cd backend && PYTHONPATH=. uv run python scripts/export_openapi.py
 cd web && npm run typegen
 
 # ── Full stack ──
 cp .env.example .env && docker compose up --build   # → dashboard at :8080
+docker compose exec api python -m app.seed           # sample data in container
+docker compose exec api alembic upgrade head          # manual migration
 ```
+
+## Docker / local dev gotchas
+
+- Backend Python code is baked into the Docker image. After changes: `docker compose up -d --build api`
+- Frontend code is baked into the web image. After changes: `docker compose up -d --build web`
+- Migrations run automatically via `entrypoint.sh` on container start. No manual step needed.
+- `export_openapi.py` needs `DATABASE_URL`, `ADMIN_DATABASE_URL`, `JWT_SECRET_KEY` set in env — it imports `app.main` which loads `Settings()` eagerly.
+- Seed credentials: `admin@acme.test` / `flowforge-dev-password`, tenant slug `acme`.
+- `seed.py` checks for a specific workflow name to decide idempotency. When adding new seed workflows, update that check to the newest workflow name.
 
 ## Testing
 
@@ -65,10 +76,13 @@ cp .env.example .env && docker compose up --build   # → dashboard at :8080
 - **FastAPI DI**: `Depends(...)` and `require(...)` in default args — ruff B008 suppressed via `extend-immutable-calls` (not per-line noqa).
 - **Password hashing**: `passlib[argon2]` (NOT bcrypt — known version incompatibility).
 - **JWT**: `pyjwt` encode/decode (not python-jose).
+- **Refresh tokens**: single-use, revoked in the same transaction that validates them. Module-level `_refreshInFlight` mutex in `auth-context.tsx` prevents concurrent refresh races causing forced logout.
 - **Rate limiting**: in-memory token-bucket per (tenant, user), capacity 20, refill 0.5/s.
 - **Cursor pagination** for lists, not offset-based. **Optimistic concurrency**: version bump on edit, 409 on conflict.
 - **Workflow versioning**: copy-forward (new version copies old definition), never mutate history.
 - **`SET LOCAL` / `set_config()`**: Postgres rejects bind params for SET statements; use `set_config('app.tenant_id', :tenant_id, true)` instead.
+- **`run_out()` serializer** takes optional `workflow_name` and `version_number` params (defaults `""` and `0`). List queries use JOINs to populate these.
+- **`simpleeval`** is the expression engine for script/conditional steps. It does NOT support f-strings or dot-notation dict access. Use bracket notation: `steps["a"]["output"]["x"]`.
 
 ## Frontend conventions
 
@@ -76,15 +90,24 @@ cp .env.example .env && docker compose up --build   # → dashboard at :8080
 - `recharts` for charts, `sonner` for toasts.
 - SSE (not WebSockets) for real-time updates (`@microsoft/fetch-event-source`).
 - Auth: access token in memory only, refresh token in localStorage. `openapi-fetch` client handles transparent 401 → refresh → retry.
+- **`useUpdateWorkflow` / `useRollback`** use `setQueryData()` not `invalidateQueries()` — prevents Skeleton flash on save.
+- **`useRunLogs`** has `refetchInterval: 2000` — polls while sheet open, stops when closed (`enabled: runId !== null`).
+- **`BuilderStep`** has optional `name?`, `retry?` (`RetryConfig` type), and `timeout_ms?` fields. `RetryConfig` is exported from `builder-state.ts`.
 
-## AI feature
+## React Flow v12 gotchas
 
-- NL→DAG generation via OpenAI-compatible API (OpenRouter by default, env vars `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL`).
-- Optional — app starts fine without `AI_API_KEY` (endpoint returns 502).
-- Tests override the provider with a mock. Never call the real AI API in tests.
+- Combine `elementsSelectable={false}` with `nodesDraggable={false}` sets `pointer-events:none` on node wrappers, blocking all child clicks. Add `onNodeClick={() => {}}` as a no-op to keep `hasPointerEvents` true.
+- The `nodrag` / `nopan` CSS classes are still supported in v12 but only prevent drag/pan interception — they don't fix the `pointer-events:none` issue above.
+- Node `data` callbacks (e.g. `onConfigure`, `onDelete`) are passed via `Node.data` and cast with `as unknown as Node` — this is the standard React Flow v12 custom-node pattern.
+
+## SQLAlchemy / DB gotchas
+
+- **"metadata"** is a reserved attribute on SQLAlchemy's `DeclarativeBase`. If a column is named `metadata` in Postgres, use `mapped_column("metadata", JSONB)` with Python attr named `log_metadata` (or any non-reserved name). The serializer reads `log_metadata` but the DB column stays `metadata`.
 
 ## Misc
 
 - No CI workflows — manual review per feature branch.
+- ESLint config (`eslint.config.js`) is missing — `npm run lint` will fail. Typecheck + tests are sufficient.
 - `Prompts/` has per-feature build context; `docs/adr/` has architecture decisions.
 - `REVIEW.md` records real self-review findings from the walking-skeleton PR.
+- `docs/realtime.md` and `docs/query-optimization.md` contain EXPLAIN results — read before touching hot queries.

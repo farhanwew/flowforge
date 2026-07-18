@@ -167,7 +167,7 @@ static checks structurally cannot.
 ## Chat UI Panel
 
 A slide-in chat panel (`web/src/components/AiChatPanel.tsx`) was added to the workflow
-builder in `feat/ux-improvements`. It replaces the previously-removed textarea+button
+builder in `feat/ai-streaming-chat`. It replaces the previously-removed textarea+button
 entry point with a full chat-style interface.
 
 **Opening:** A ✨ button in the builder header bar (alongside Save / Run / Save & Run)

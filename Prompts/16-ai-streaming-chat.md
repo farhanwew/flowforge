@@ -1,6 +1,6 @@
 # 16 — AI Streaming Chat Panel
 
-**Branch:** `feat/ux-improvements`
+**Branch:** `feat/ai-streaming-chat`
 **Depends on:** 07 (AI NL→DAG generation endpoint), 06 (React Flow DAG canvas)
 **Prerequisite read:** [`_SHARED-CONTEXT.md`](./_SHARED-CONTEXT.md), [docs/ai-feature.md](../docs/ai-feature.md)
 
