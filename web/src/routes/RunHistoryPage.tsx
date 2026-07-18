@@ -1,7 +1,16 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { MoreHorizontal } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { CursorPagination } from "@/components/CursorPagination";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -9,19 +18,26 @@ import { ErrorState, errorMessage } from "@/components/ErrorState";
 import { RunLogsSheet } from "@/components/RunLogsSheet";
 import { RunStepsSheet } from "@/components/RunStepsSheet";
 import { StatusBadge } from "@/components/StatusBadge";
-import { useRuns } from "@/hooks/useRuns";
+import { useCursorPagination } from "@/hooks/useCursorPagination";
+import { useDeleteRun, useRuns } from "@/hooks/useRuns";
+import { useAuth } from "@/lib/auth-context";
 
 const STATUS_TABS = ["all", "running", "succeeded", "failed"] as const;
+const TERMINAL_STATUSES = new Set(["succeeded", "failed", "timed_out", "cancelled", "interrupted"]);
 
 export function RunHistoryPage() {
   const [statusFilter, setStatusFilter] = useState<(typeof STATUS_TABS)[number]>("all");
-  const [cursor, setCursor] = useState<string | undefined>(undefined);
+  const pagination = useCursorPagination();
   const [logsRunId, setLogsRunId] = useState<string | null>(null);
   const [stepsRunId, setStepsRunId] = useState<string | null>(null);
+  const [deleteRunTarget, setDeleteRunTarget] = useState<string | null>(null);
+  const { role } = useAuth();
+  const canEdit = role === "editor" || role === "admin";
+  const deleteRun = useDeleteRun();
 
   const runs = useRuns({
     status: statusFilter === "all" ? undefined : statusFilter,
-    cursor,
+    cursor: pagination.cursor,
     limit: 20,
   });
 
@@ -33,7 +49,7 @@ export function RunHistoryPage() {
         value={statusFilter}
         onValueChange={(v) => {
           setStatusFilter(v as (typeof STATUS_TABS)[number]);
-          setCursor(undefined);
+          pagination.reset();
         }}
       >
         <TabsList>
@@ -47,6 +63,7 @@ export function RunHistoryPage() {
 
       {runs.isLoading && <Skeleton className="h-64 w-full" />}
       {runs.isError && <ErrorState message={errorMessage(runs.error)} />}
+      {deleteRun.isError && <ErrorState message={errorMessage(deleteRun.error)} />}
 
       {runs.data && (
         <>
@@ -89,13 +106,32 @@ export function RunHistoryPage() {
                   <TableCell className="text-muted-foreground">
                     {run.started_at ? new Date(run.started_at).toLocaleString() : "--"}
                   </TableCell>
-                  <TableCell className="flex gap-1">
+                  <TableCell className="flex items-center gap-1">
                     <Button variant="ghost" size="sm" onClick={() => setStepsRunId(run.id)}>
                       Steps
                     </Button>
                     <Button variant="ghost" size="sm" onClick={() => setLogsRunId(run.id)}>
                       Logs
                     </Button>
+                    {canEdit && TERMINAL_STATUSES.has(run.status) && (
+                      <DropdownMenu>
+                        <DropdownMenuTrigger
+                          render={
+                            <Button variant="ghost" size="icon">
+                              <MoreHorizontal className="size-4" />
+                            </Button>
+                          }
+                        />
+                        <DropdownMenuContent>
+                          <DropdownMenuItem
+                            variant="destructive"
+                            onClick={() => setDeleteRunTarget(run.id)}
+                          >
+                            Delete
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    )}
                   </TableCell>
                 </TableRow>
               ))}
@@ -109,13 +145,12 @@ export function RunHistoryPage() {
             </TableBody>
           </Table>
 
-          <Button
-            variant="outline"
-            disabled={!runs.data.next_cursor}
-            onClick={() => setCursor(runs.data!.next_cursor ?? undefined)}
-          >
-            Load more
-          </Button>
+          <CursorPagination
+            hasPrevious={pagination.pageIndex > 0}
+            hasNext={!!runs.data.next_cursor}
+            onPrevious={pagination.previous}
+            onNext={() => runs.data!.next_cursor && pagination.next(runs.data!.next_cursor)}
+          />
         </>
       )}
 
@@ -134,6 +169,17 @@ export function RunHistoryPage() {
           onOpenChange={(open) => !open && setStepsRunId(null)}
         />
       )}
+
+      <ConfirmDialog
+        open={deleteRunTarget !== null}
+        onOpenChange={(open) => !open && setDeleteRunTarget(null)}
+        title="Delete run"
+        message="Delete this run? This cannot be undone."
+        confirmLabel="Delete"
+        variant="destructive"
+        onConfirm={() => deleteRunTarget && deleteRun.mutate(deleteRunTarget)}
+        loading={deleteRun.isPending}
+      />
     </div>
   );
 }

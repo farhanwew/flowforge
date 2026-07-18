@@ -191,6 +191,28 @@ async def get_run_logs(
     return Page(items=[execution_log_out(log) for log in rows], next_cursor=next_cursor)
 
 
+@router.delete("/runs/{run_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_run(
+    run_id: uuid.UUID,
+    principal: Principal = Depends(require(Permission.WORKFLOW_WRITE)),
+    db: AsyncSession = Depends(get_tenant_db),
+) -> None:
+    """Hard delete -- editor+admin (same permission `delete_version` uses
+    for a destructive-but-editor-allowed action, deliberately looser than
+    `delete_workflow`'s admin-only WORKFLOW_DELETE). `run_steps.run_id` and
+    `execution_logs.run_id` both have ondelete="CASCADE" on runs.id, so no
+    manual cleanup is needed here. A pending/running run is 409'd instead
+    of deleted -- the worker may still be writing steps/logs to it."""
+    run = await get_visible_run_or_404(db, run_id)
+    if run.status in (RunStatus.PENDING, RunStatus.RUNNING):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail="cannot delete a run that is still in progress",
+        )
+    await db.delete(run)
+    await db.flush()
+
+
 @router.get("/runs/{run_id}/events")
 async def get_run_events(
     run_id: uuid.UUID,

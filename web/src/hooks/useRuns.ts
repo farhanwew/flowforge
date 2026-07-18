@@ -72,6 +72,23 @@ export function useRunLogs(runId: string | null, params: { cursor?: string; limi
 // a single instance can trigger runs across different workflows (needed by
 // the health panel's tenant-wide upcoming-schedules list, where each row's
 // "Run now" targets a different workflow).
+/** Editor+admin, terminal-status runs only -- backend 409s on
+ * pending/running (the worker may still be writing to it). */
+export function useDeleteRun() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (runId: string) => {
+      const { error } = await api.DELETE("/api/runs/{run_id}", {
+        params: { path: { run_id: runId } },
+      });
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.runs() });
+    },
+  });
+}
+
 export function useTriggerRun() {
   const queryClient = useQueryClient();
   return useMutation({

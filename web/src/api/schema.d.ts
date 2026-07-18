@@ -292,7 +292,16 @@ export interface paths {
         get: operations["get_run_api_runs__run_id__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete Run
+         * @description Hard delete -- editor+admin (same permission `delete_version` uses
+         *     for a destructive-but-editor-allowed action, deliberately looser than
+         *     `delete_workflow`'s admin-only WORKFLOW_DELETE). `run_steps.run_id` and
+         *     `execution_logs.run_id` both have ondelete="CASCADE" on runs.id, so no
+         *     manual cleanup is needed here. A pending/running run is 409'd instead
+         *     of deleted -- the worker may still be writing steps/logs to it.
+         */
+        delete: operations["delete_run_api_runs__run_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -489,6 +498,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ai/reason-stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reason Stream */
+        post: operations["reason_stream_api_ai_reason_stream_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -546,6 +572,8 @@ export interface components {
         GenerateDagRequest: {
             /** Description */
             description: string;
+            /** Reasoning */
+            reasoning?: string | null;
         };
         /** GenerateDagResponse */
         GenerateDagResponse: {
@@ -1587,6 +1615,35 @@ export interface operations {
             };
         };
     };
+    delete_run_api_runs__run_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_run_steps_api_runs__run_id__steps_get: {
         parameters: {
             query?: never;
@@ -1958,6 +2015,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GenerateDagResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reason_stream_api_ai_reason_stream_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GenerateDagRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

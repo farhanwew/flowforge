@@ -1114,6 +1114,46 @@
             }
           }
         }
+      },
+      "delete": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Delete Run",
+        "description": "Hard delete -- editor+admin (same permission `delete_version` uses\nfor a destructive-but-editor-allowed action, deliberately looser than\n`delete_workflow`'s admin-only WORKFLOW_DELETE). `run_steps.run_id` and\n`execution_logs.run_id` both have ondelete=\"CASCADE\" on runs.id, so no\nmanual cleanup is needed here. A pending/running run is 409'd instead\nof deleted -- the worker may still be writing steps/logs to it.",
+        "operationId": "delete_run_api_runs__run_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/runs/{run_id}/steps": {
@@ -1739,6 +1779,50 @@
         ]
       }
     },
+    "/api/ai/reason-stream": {
+      "post": {
+        "tags": [
+          "ai"
+        ],
+        "summary": "Reason Stream",
+        "operationId": "reason_stream_api_ai_reason_stream_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerateDagRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/health": {
       "get": {
         "summary": "Health",
@@ -1844,6 +1928,17 @@
             "maxLength": 2000,
             "minLength": 1,
             "title": "Description"
+          },
+          "reasoning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning"
           }
         },
         "type": "object",

@@ -316,6 +316,126 @@ async def test_cross_tenant_run_access_returns_404_not_403(
     assert events_resp.status_code == 404
 
 
+async def test_delete_run_guards_and_cascades(
+    tenants_and_users, admin_session: AsyncSession
+) -> None:
+    """A running/pending run can't be deleted (409 -- the worker may still
+    be writing to it); a terminal-status run can, and its steps/logs are
+    gone afterward via ondelete="CASCADE" on runs.id, not manual cleanup."""
+    fx = tenants_and_users
+    async with await _client() as client:
+        headers = await _login_headers(
+            client, tenant_slug=fx["tenant_a"].slug, email="editor@a.test"
+        )
+        workflow = await _create_workflow(client, headers)
+        wf_id = uuid.UUID(workflow["id"])
+        v_id = uuid.UUID(workflow["current_version_id"])
+
+        running_run = await _make_run(
+            admin_session, tenant_id=fx["tenant_a"].id, workflow_id=wf_id, version_id=v_id,
+            status=RunStatus.RUNNING,
+        )
+        in_progress_resp = await client.delete(f"/api/runs/{running_run.id}", headers=headers)
+        assert in_progress_resp.status_code == 409
+
+        done_run = await _make_run(
+            admin_session, tenant_id=fx["tenant_a"].id, workflow_id=wf_id, version_id=v_id,
+            status=RunStatus.SUCCEEDED,
+        )
+        admin_session.add(
+            RunStep(
+                tenant_id=fx["tenant_a"].id,
+                run_id=done_run.id,
+                step_key="a",
+                type=StepType.DELAY,
+                status=StepStatus.SUCCEEDED,
+            )
+        )
+        admin_session.add(
+            ExecutionLog(
+                ts=datetime.now(UTC),
+                tenant_id=fx["tenant_a"].id,
+                run_id=done_run.id,
+                step_key="a",
+                level=LogLevel.INFO,
+                message="line",
+            )
+        )
+        await admin_session.commit()
+
+        delete_resp = await client.delete(f"/api/runs/{done_run.id}", headers=headers)
+        assert delete_resp.status_code == 204
+
+        get_resp = await client.get(f"/api/runs/{done_run.id}", headers=headers)
+        assert get_resp.status_code == 404
+
+    remaining_steps = await admin_session.scalar(
+        text("select count(*) from run_steps where run_id = :rid"), {"rid": done_run.id}
+    )
+    remaining_logs = await admin_session.scalar(
+        text("select count(*) from execution_logs where run_id = :rid"), {"rid": done_run.id}
+    )
+    assert remaining_steps == 0
+    assert remaining_logs == 0
+
+
+async def test_cross_tenant_delete_run_returns_404(
+    tenants_and_users, admin_session: AsyncSession
+) -> None:
+    fx = tenants_and_users
+    async with await _client() as client:
+        headers_a = await _login_headers(
+            client, tenant_slug=fx["tenant_a"].slug, email="editor@a.test"
+        )
+        workflow = await _create_workflow(client, headers_a)
+        run = await _make_run(
+            admin_session,
+            tenant_id=fx["tenant_a"].id,
+            workflow_id=uuid.UUID(workflow["id"]),
+            version_id=uuid.UUID(workflow["current_version_id"]),
+            status=RunStatus.SUCCEEDED,
+        )
+
+        headers_b = await _login_headers(
+            client, tenant_slug=fx["tenant_b"].slug, email="editor@b.test"
+        )
+        resp = await client.delete(f"/api/runs/{run.id}", headers=headers_b)
+    assert resp.status_code == 404
+
+
+async def test_viewer_role_cannot_delete_run(
+    tenants_and_users, admin_session: AsyncSession
+) -> None:
+    fx = tenants_and_users
+    viewer = User(
+        tenant_id=fx["tenant_a"].id,
+        email="viewer@a.test",
+        password_hash=hash_password(PASSWORD),
+        role=Role.VIEWER,
+    )
+    admin_session.add(viewer)
+    await admin_session.commit()
+
+    async with await _client() as client:
+        editor_headers = await _login_headers(
+            client, tenant_slug=fx["tenant_a"].slug, email="editor@a.test"
+        )
+        workflow = await _create_workflow(client, editor_headers)
+        run = await _make_run(
+            admin_session,
+            tenant_id=fx["tenant_a"].id,
+            workflow_id=uuid.UUID(workflow["id"]),
+            version_id=uuid.UUID(workflow["current_version_id"]),
+            status=RunStatus.SUCCEEDED,
+        )
+
+        viewer_headers = await _login_headers(
+            client, tenant_slug=fx["tenant_a"].slug, email="viewer@a.test"
+        )
+        resp = await client.delete(f"/api/runs/{run.id}", headers=viewer_headers)
+    assert resp.status_code == 403
+
+
 class _FakeRequest:
     """Minimal stand-in for FastAPI's Request -- stream_run_events only
     calls is_disconnected(), never anything else on it."""
