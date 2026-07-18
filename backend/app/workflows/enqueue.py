@@ -15,7 +15,12 @@ class WorkflowNotTriggerableError(Exception):
     this (it only scopes by tenant), so every trigger path must check it."""
 
 
-async def enqueue_run(db: AsyncSession, workflow: Workflow, trigger_type: TriggerType) -> Run:
+async def enqueue_run(
+    db: AsyncSession,
+    workflow: Workflow,
+    trigger_type: TriggerType,
+    trigger_payload: dict | None = None,
+) -> Run:
     if workflow.deleted_at is not None or not workflow.is_active:
         raise WorkflowNotTriggerableError(f"workflow {workflow.id} is not triggerable")
     if workflow.current_version_id is None:
@@ -27,6 +32,7 @@ async def enqueue_run(db: AsyncSession, workflow: Workflow, trigger_type: Trigge
         workflow_version_id=workflow.current_version_id,
         status=RunStatus.PENDING,
         trigger_type=trigger_type,
+        trigger_payload=trigger_payload,
     )
     db.add(run)
     await db.flush()

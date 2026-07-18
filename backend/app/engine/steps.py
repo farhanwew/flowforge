@@ -74,18 +74,42 @@ async def run_delay(step: StepDefinition, context: dict) -> dict:
     return {"duration_ms": duration_ms}
 
 
+# Reserved id executor.py seeds `context` with (via execute_dag's
+# initial_context) to carry the run's trigger payload alongside real step
+# results, without changing run_step's (step, context) signature -- see
+# _build_expr_context below and Prompts/22-webhook-trigger-payload.md. Not
+# a real step id (never appears in a DAG's own `steps` list), so it can't
+# collide with anything a workflow author writes.
+TRIGGER_CONTEXT_KEY = "__trigger__"
+
+
+def _build_expr_context(context: dict) -> tuple[dict, dict | None]:
+    """Splits the reserved trigger-payload entry (if present) out of
+    `context` -- everything else becomes `steps.<id>.output` as before;
+    the trigger entry becomes a separate `trigger` name in the evaluator
+    instead (see evaluate_expression), since it isn't a step's output."""
+    expr_context = {
+        sid: {"output": result.output}
+        for sid, result in context.items()
+        if sid != TRIGGER_CONTEXT_KEY
+    }
+    trigger_result = context.get(TRIGGER_CONTEXT_KEY)
+    trigger_payload = trigger_result.output if trigger_result else None
+    return expr_context, trigger_payload
+
+
 async def run_conditional(step: StepDefinition, context: "dict[str, object]") -> dict:
     cfg = step.typed_config()
-    expr_context = {sid: {"output": result.output} for sid, result in context.items()}
-    result = evaluate_expression(cfg.expression, expr_context)
+    expr_context, trigger_payload = _build_expr_context(context)
+    result = evaluate_expression(cfg.expression, expr_context, trigger=trigger_payload)
     branch = "if_true" if result else "if_false"
     return {"branch": branch, "value": bool(result)}
 
 
 async def run_script(step: StepDefinition, context: dict) -> dict:
     cfg = step.typed_config()
-    expr_context = {sid: {"output": result.output} for sid, result in context.items()}
-    result = evaluate_expression(cfg.expression, expr_context)
+    expr_context, trigger_payload = _build_expr_context(context)
+    result = evaluate_expression(cfg.expression, expr_context, trigger=trigger_payload)
     return {"result": result}
 
 

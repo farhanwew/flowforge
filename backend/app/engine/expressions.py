@@ -22,11 +22,20 @@ class ExpressionError(Exception):
     operation, or a runtime error inside the expression itself."""
 
 
-def evaluate_expression(expression: str, context: dict) -> object:
+def evaluate_expression(expression: str, context: dict, trigger: dict | None = None) -> object:
     """`context` is prior steps' outputs, keyed by step id — e.g.
-    `steps.fetch.output.status_code > 200`. Any exception from simpleeval
-    (syntax, disallowed function, etc.) is normalized to ExpressionError so
-    callers don't need to know simpleeval's exception hierarchy."""
+    `steps["fetch"]["output"]["status_code"] > 200`. `trigger` is the raw
+    JSON body of whatever triggered this run (webhook only, today) --
+    deliberately a separate top-level name from `steps`, not nested under
+    it, since it isn't a step's output. Defaults to `{}` (not `None`) so
+    `trigger["x"]` fails with a normal KeyError-turned-ExpressionError
+    instead of an unrelated "NoneType is not subscriptable" on a
+    manual/schedule-triggered run that has no payload. See
+    Prompts/22-webhook-trigger-payload.md.
+
+    Any exception from simpleeval (syntax, disallowed function, etc.) is
+    normalized to ExpressionError so callers don't need to know
+    simpleeval's exception hierarchy."""
     # ModuleWrapper, not the raw module -- simpleeval's own
     # _check_disallowed_items rejects any bare `types.ModuleType` value
     # that an expression touches ("Sorry, modules are not allowed"),
@@ -39,6 +48,7 @@ def evaluate_expression(expression: str, context: dict) -> object:
     # method is even called on it.
     evaluator = EvalWithCompoundTypes(names={
         "steps": context,
+        "trigger": trigger if trigger is not None else {},
         "json": ModuleWrapper(_json),
         "datetime": ModuleWrapper(_datetime),
         "math": ModuleWrapper(_math),

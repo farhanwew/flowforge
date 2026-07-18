@@ -9,6 +9,7 @@ app.tenant_id set would fail RLS closed -> 404 for every webhook). Once the
 workflow (and its tenant_id) is found, the enqueue drops into
 tenant_scoped_session."""
 
+import json
 import secrets
 import uuid
 from datetime import UTC, datetime
@@ -82,10 +83,21 @@ async def trigger_via_webhook(workflow_token: uuid.UUID, request: Request) -> Ru
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="invalid signature")
     # else: no verification header — accept as passthrough (universal mode)
 
+    # Best-effort JSON parse -- a caller sending a non-JSON body (or none at
+    # all) still triggers the run, same "universal mode" spirit as the
+    # signature check above; it just means `trigger` is unavailable to this
+    # run's step expressions (see app/engine/expressions.py).
+    try:
+        trigger_payload = json.loads(raw_body) if raw_body else None
+    except ValueError:
+        trigger_payload = None
+
     async with tenant_scoped_session(workflow.tenant_id) as session:
         scoped_workflow = await session.get(Workflow, workflow.id)
         try:
-            run = await enqueue_run(session, scoped_workflow, TriggerType.WEBHOOK)
+            run = await enqueue_run(
+                session, scoped_workflow, TriggerType.WEBHOOK, trigger_payload=trigger_payload
+            )
         except WorkflowNotTriggerableError as exc:
             raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 

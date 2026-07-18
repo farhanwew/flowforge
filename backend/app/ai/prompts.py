@@ -114,6 +114,38 @@ _FEW_SHOT_EXAMPLES = [
             ],
         },
     },
+    {
+        "description": (
+            "Triggered by a GitHub webhook. Summarize the pushed commit's "
+            "author and message, defaulting sensibly if fields are absent "
+            "(e.g. a ping event has no commit)."
+        ),
+        "dag": {
+            "name": "webhook-commit-summary",
+            "timeout_ms": 30000,
+            "steps": [
+                {
+                    "id": "summarize",
+                    "type": "script",
+                    "depends_on": [],
+                    "config": {
+                        "expression": (
+                            "trigger.get('head_commit', {}).get('author', {})"
+                            ".get('name', 'unknown') + ' pushed: ' + "
+                            "trigger.get('head_commit', {}).get('message', 'no commit')"
+                        )
+                    },
+                    "retry": {
+                        "max_attempts": 1,
+                        "backoff": "exponential",
+                        "initial_delay_ms": 1000,
+                        "max_delay_ms": 30000,
+                    },
+                    "timeout_ms": 5000,
+                },
+            ],
+        },
+    },
 ]
 
 
@@ -161,20 +193,29 @@ Config shape per step type:
 - "conditional": {{"expression": "<boolean expression>",
   "if_true": ["step-id", ...], "if_false": ["step-id", ...]}}
 
-Expression rules for script and conditional steps:
+Expression rules for script and conditional steps (sandboxed evaluator, not
+raw Python -- see below for what's disallowed):
 - Access prior step outputs with dot notation: steps.<step_id>.output.<field>
   Example: steps.fetch_users.output.status_code == 200
   Example: len(steps.fetch_users.output) > 10
   Example: steps.count.output.result > 3
+- If this workflow is triggered by a webhook, the raw request body is
+  available as top-level `trigger` (a dict, NOT nested under steps). Its
+  shape varies by sender/event type and fields may be missing -- always use
+  `.get(key, default)` chains, never direct indexing, e.g.:
+  trigger.get('head_commit', {{}}).get('message', 'unknown')
+  trigger.get('repository', {{}}).get('full_name', 'unknown-repo')
 - Available functions: len()
-- Available modules: json, datetime, math, re, random
-  Example: json.loads(steps.response.output.text)
-  Example: math.ceil(steps.calc.output.result)
+- Available modules: json, datetime, math, re, random (call their public
+  functions only, e.g. json.loads(...), math.ceil(...))
+- NOT available, will fail validation: import, lambda, def, class, for/while
+  statements, multi-line statements, any name other than steps/trigger/
+  len/json/datetime/math/re/random. Write one expression, not a script.
 - For conditionals: the expression MUST evaluate to True or False.
-  ALWAYS reference step outputs in expressions, never invent variables.
-  When checking a count or length, use a script step first that computes
-  it (e.g. len(steps.fetch.output)), then reference that script's output
-  in the conditional (e.g. steps.count.output > 5).
+  ALWAYS reference step outputs (or trigger) in expressions, never invent
+  variables. When checking a count or length, use a script step first that
+  computes it (e.g. len(steps.fetch.output)), then reference that script's
+  output in the conditional (e.g. steps.count.output > 5).
 
 Hard rules:
 - Every step id must be unique.
@@ -209,6 +250,9 @@ individual steps and their dependencies. For each step, identify:
 Important expression rules:
 - Step outputs are accessed as steps.<step_id>.output.<field>
   (e.g. steps.fetch.output.status_code, len(steps.fetch.output.body))
+- If webhook-triggered, the raw payload is `trigger` (top-level, not under
+  steps) -- always access it via .get(key, default) chains, never direct
+  indexing, since its shape varies by sender/event.
 - Conditional expressions must be boolean (True/False)
 - NEVER invent variable names in expressions — always reference actual step outputs
 - When checking counts or lengths, reference the HTTP step's .body field:

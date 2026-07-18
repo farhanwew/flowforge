@@ -17,6 +17,7 @@ from app.db import AdminSessionLocal, tenant_scoped_session
 from app.engine.exceptions import WorkflowTimeoutError
 from app.engine.executor import execute_dag
 from app.engine.results import StepResult
+from app.engine.steps import TRIGGER_CONTEXT_KEY
 from app.engine.validator import parse_and_validate
 from app.models.run import RunStatus
 from app.models.run_step import StepStatus
@@ -133,8 +134,13 @@ def _step_result_message(
 
 
 async def execute_claimed_run(run_id: uuid.UUID) -> None:
-    tenant_id, dag_definition = await _load_run_and_dag(run_id)
+    tenant_id, dag_definition, trigger_payload = await _load_run_and_dag(run_id)
     dag = parse_and_validate(dag_definition)
+    initial_context = (
+        {TRIGGER_CONTEXT_KEY: StepResult(status="succeeded", output=trigger_payload)}
+        if trigger_payload is not None
+        else None
+    )
 
     step_infos = {
         s.id: {"type": s.type, "config": s.config}
@@ -161,7 +167,10 @@ async def execute_claimed_run(run_id: uuid.UUID) -> None:
     error_message: str | None = None
     try:
         results = await execute_dag(
-            dag, on_step_result=on_step_result, on_step_start=on_step_start
+            dag,
+            on_step_result=on_step_result,
+            on_step_start=on_step_start,
+            initial_context=initial_context,
         )
         if any(r.status in ("failed", "timed_out") for r in results.values()):
             final_status = RunStatus.FAILED
@@ -186,14 +195,14 @@ async def execute_claimed_run(run_id: uuid.UUID) -> None:
     )
 
 
-async def _load_run_and_dag(run_id: uuid.UUID) -> tuple[uuid.UUID, dict]:
+async def _load_run_and_dag(run_id: uuid.UUID) -> tuple[uuid.UUID, dict, dict | None]:
     # Cross-tenant-safe: reads by primary key id, which we already have from
     # the claim step, before we know (or can scope by) the run's tenant.
     async with AdminSessionLocal() as session:
         result = await session.execute(
             text(
                 """
-                SELECT r.tenant_id, wv.dag_definition
+                SELECT r.tenant_id, r.trigger_payload, wv.dag_definition
                 FROM runs r
                 JOIN workflow_versions wv ON wv.id = r.workflow_version_id
                 WHERE r.id = :run_id
@@ -202,7 +211,7 @@ async def _load_run_and_dag(run_id: uuid.UUID) -> tuple[uuid.UUID, dict]:
             {"run_id": str(run_id)},
         )
         row = result.one()
-        return row.tenant_id, row.dag_definition
+        return row.tenant_id, row.dag_definition, row.trigger_payload
 
 
 async def _seed_pending_steps(tenant_id: uuid.UUID, run_id: uuid.UUID, steps: list) -> None:

@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import DateTime, ForeignKey, Index, Text
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TenantScopedMixin, TimestampMixin, pg_enum
@@ -50,6 +50,12 @@ class Run(Base, TenantScopedMixin, TimestampMixin):
     trigger_type: Mapped[TriggerType] = mapped_column(
         pg_enum(TriggerType, "trigger_type"), nullable=False
     )
+    # The raw parsed JSON body of whatever triggered this run -- only ever
+    # populated for webhook triggers today (manual/schedule have no body to
+    # capture). Exposed to script/conditional step expressions as a `trigger`
+    # variable, separate from `steps` -- see app/engine/expressions.py and
+    # Prompts/22-webhook-trigger-payload.md.
+    trigger_payload: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)

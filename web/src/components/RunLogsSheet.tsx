@@ -50,6 +50,7 @@ function StepIcon({ stepType }: { stepType?: string }) {
 
 function LogEntry({ log, isLast }: { log: LogRow; isLast: boolean }) {
   const [expanded, setExpanded] = useState(false);
+  const [copied, setCopied] = useState(false);
   const m = log.metadata;
   const time = tsMillis(log.ts);
   const isError = log.level === "error";
@@ -142,11 +143,19 @@ function LogEntry({ log, isLast }: { log: LogRow; isLast: boolean }) {
             className="mt-0.5 flex items-center gap-1 text-[10px] text-muted-foreground hover:text-foreground"
           >
             {expanded ? <ArrowDown className="size-3" /> : <ArrowRight className="size-3" />}
-            response preview
+            {copied ? "copied!" : "response preview (click to copy)"}
           </button>
         )}
         {expanded && m?.output_preview && (
-          <pre className="mt-1 overflow-x-auto rounded bg-muted/50 px-2 py-1 text-[10px] whitespace-pre-wrap break-all">
+          <pre
+            title="Click to copy"
+            onClick={async () => {
+              await navigator.clipboard.writeText(m.output_preview!);
+              setCopied(true);
+              setTimeout(() => setCopied(false), 1200);
+            }}
+            className="mt-1 cursor-pointer overflow-x-auto rounded bg-muted/50 px-2 py-1 text-[10px] whitespace-pre-wrap break-all hover:bg-muted"
+          >
             {m.output_preview}
           </pre>
         )}
@@ -175,7 +184,13 @@ export function RunLogsSheet({
         <div className="mt-2 flex-1 space-y-1 overflow-auto px-4 pb-4">
           {logs.isLoading && <Skeleton className="h-40 w-full" />}
           {logs.isError && <ErrorState message={errorMessage(logs.error)} />}
-          {logs.data?.items.map((log, i, arr) => (
+          {/* API returns newest-first (keyset pagination cursor semantics
+              depend on that order server-side) -- reversed here purely for
+              display, so this panel reads chronologically top-to-bottom
+              like a normal execution trace (start -> ... -> finish),
+              matching CI/CD run-log conventions instead of an
+              activity-feed's newest-first. */}
+          {[...(logs.data?.items ?? [])].reverse().map((log, i, arr) => (
             <LogEntry
               key={log.id}
               log={{

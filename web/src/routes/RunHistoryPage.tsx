@@ -40,7 +40,7 @@ export function RunHistoryPage() {
   const runs = useRuns({
     status: statusFilter === "all" ? undefined : statusFilter,
     cursor: pagination.cursor,
-    limit: 20,
+    limit: 10,
   });
 
   return (

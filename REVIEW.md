@@ -10,8 +10,10 @@
 `web/src/components/StepConfigSheet.tsx`, plus a full-codebase pass (auth/RLS, workflow
 CRUD/triggers, DAG engine/worker, frontend state) on branch `review/full-codebase-audit`.
 **Summary verdict:** _Request changes_ — findings 1-3 are resolved. Findings 4-19 (the
-full-codebase pass) are newly logged, unresolved, ranked by severity; 6 and 7 are the ones
-I'd block a real PR on.
+full-codebase pass) were newly logged; 8 and 9 have since been resolved (verified against
+current code, not just re-asserted), the rest remain open, ranked by severity; 6 and 7 are
+the ones I'd block a real PR on — 7 in particular defeats the step-level timeout guarantee
+required by spec section A and is the top item to fix next.
 
 ---
 
@@ -141,7 +143,7 @@ that tick loses that window permanently (next tick's baseline is the new `last_f
 
 ---
 
-## 🟡 Medium — full-codebase pass (unresolved)
+## 🟡 Medium — full-codebase pass (8 and 9 resolved, rest open)
 
 **6. React Query invalidation never matches parametrized list queries**
 (`web/src/lib/query-keys.ts`, `useWorkflows.ts`, `useRuns.ts`, `useTriggerSetup.ts`)
@@ -166,6 +168,10 @@ large nested comprehension `simpleeval` still permits) can't actually be cancell
 that worker while it runs.
 **Fix:** run `evaluate_expression` via `asyncio.to_thread`.
 
+> ✅ **Resolved** — `DagCanvas.tsx` now renders with `nodesDraggable={false}`. Verified
+> against current code: it's the only occurrence of the prop in the file, so the read-only
+> posture is consistent, not just true on one code path.
+
 **8. `DagCanvas` overwrites a manually-dragged node position on the next SSE event**
 (`web/src/components/DagCanvas.tsx`)
 `nodesDraggable={true}` lets a user reposition a node during a live run; the effect that syncs
@@ -174,6 +180,13 @@ recomputed from the fixed dagre layout — the drag is lost on the next status d
 reachable on `LiveRunPage` (the only caller that passes `stepStates`).
 **Fix:** `nodesDraggable={false}` (it's a read-only status view), or merge status into existing
 node positions instead of replacing wholesale.
+
+> ✅ **Resolved** — `auth-context.tsx` now exposes `isBootstrapping` (starts `true`, cleared
+> once the mount-only silent refresh resolves); `RequireAuth.tsx` renders a `<Skeleton>`
+> while it's true and only redirects to `/login` afterward. This is the same bug the very
+> first message of this whole build session reported live ("refresh /history, bounces to
+> /login, bounces back") — fixed as part of the httponly-refresh-cookie work, confirmed here
+> by reading the current component, not just re-describing the old fix plan.
 
 **9. Auth bootstrap redirects to `/login` before the silent refresh resolves**
 (`web/src/components/RequireAuth.tsx`, `web/src/lib/auth-context.tsx`)

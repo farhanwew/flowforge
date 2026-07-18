@@ -86,19 +86,19 @@ async def register(body: RegisterRequest, response: Response) -> AccessTokenOut:
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Tenant slug already taken",
             )
-        async with session.begin():
-            tenant = Tenant(name=body.tenant_name, slug=body.tenant_slug)
-            session.add(tenant)
-            await session.flush()
-            admin = User(
-                tenant_id=tenant.id,
-                email=body.admin_email,
-                password_hash=hash_password(body.admin_password),
-                role=Role.ADMIN,
-            )
-            session.add(admin)
-            await session.flush()
-            tenant_id, user_id, role = tenant.id, admin.id, admin.role
+        tenant = Tenant(name=body.tenant_name, slug=body.tenant_slug)
+        session.add(tenant)
+        await session.flush()
+        admin = User(
+            tenant_id=tenant.id,
+            email=body.admin_email,
+            password_hash=hash_password(body.admin_password),
+            role=Role.ADMIN,
+        )
+        session.add(admin)
+        await session.flush()
+        tenant_id, user_id, role = tenant.id, admin.id, admin.role
+        await session.commit()
     tokens = await _issue_tokens(user_id=user_id, tenant_id=tenant_id, role=role)
     _set_refresh_cookie(response, tokens.refresh_token)
     return AccessTokenOut(access_token=tokens.access_token)

@@ -44,13 +44,21 @@ async def execute_dag(
     run_step: StepRunner = default_run_step,
     on_step_result: StepResultCallback | None = None,
     on_step_start: StepStartCallback | None = None,
+    initial_context: dict[str, StepResult] | None = None,
 ) -> dict[str, StepResult]:
     """Runs every step in `dag`, respecting depends_on, and returns the final
     StepResult per step id. Raises WorkflowTimeoutError if the global
     timeout fires. A step failure does not raise out of this function — it's
     recorded in the returned results; check for any status in
-    ('failed', 'timed_out') to determine overall run outcome."""
-    results: dict[str, StepResult] = {}
+    ('failed', 'timed_out') to determine overall run outcome.
+
+    `initial_context` seeds `results` before any step runs -- runner.py
+    uses this to carry the run's trigger payload in under
+    steps.TRIGGER_CONTEXT_KEY, without it being a real DAG step (it has no
+    entry in `steps_by_id`/`events` below, so it's inert for dependency
+    resolution/skip logic -- run_step handlers are the only thing that
+    ever reads it back out). See Prompts/22-webhook-trigger-payload.md."""
+    results: dict[str, StepResult] = dict(initial_context) if initial_context else {}
     events = {step.id: asyncio.Event() for step in dag.steps}
     steps_by_id = {step.id: step for step in dag.steps}
 

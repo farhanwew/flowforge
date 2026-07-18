@@ -580,3 +580,73 @@ async def test_triggering_a_run_fires_tenant_activity_notify(
         text("DELETE FROM runs WHERE id = :run_id"), {"run_id": trigger_resp.json()["id"]}
     )
     await admin_session.commit()
+
+
+async def test_full_workflow_run_trigger_to_verified_outcome(
+    tenants_and_users, admin_session: AsyncSession
+) -> None:
+    """The literal spec F requirement -- "at least one end-to-end test for a
+    full workflow run" -- as a single test spanning every layer: HTTP
+    trigger (the same endpoint a real user hits) -> the real worker claim +
+    execute_claimed_run (the actual engine, not a fake StepRunner) -> HTTP
+    read-back of the final run and per-step outcomes. Complements (does not
+    replace) test_execute_claimed_run_completes_and_notifies above, which
+    exercises the engine/worker layer in isolation with a DB-seeded run
+    rather than through the API, and test_triggering_a_run_fires_
+    tenant_activity_notify, which exercises the HTTP trigger path in
+    isolation without running the DAG to completion."""
+    from app.worker.claim import claim_pending_run
+    from app.worker.runner import execute_claimed_run
+
+    two_step_dag = {
+        "name": "e2e-full-run",
+        "timeout_ms": 10000,
+        "steps": [
+            {"id": "a", "type": "delay", "depends_on": [], "config": {"duration_ms": 1}},
+            {"id": "b", "type": "delay", "depends_on": ["a"], "config": {"duration_ms": 1}},
+        ],
+    }
+
+    fx = tenants_and_users
+    async with await _client() as client:
+        headers = await _login_headers(
+            client, tenant_slug=fx["tenant_a"].slug, email="editor@a.test"
+        )
+        create_resp = await client.post(
+            "/api/workflows",
+            headers=headers,
+            json={"name": "e2e-full-run-wf", "dag_definition": two_step_dag},
+        )
+        assert create_resp.status_code == 201, create_resp.text
+        workflow = create_resp.json()
+
+        # 1. Trigger through the real REST endpoint -- exactly what
+        #    LiveRunPage's "Run" button hits.
+        trigger_resp = await client.post(
+            f"/api/workflows/{workflow['id']}/runs", headers=headers
+        )
+        assert trigger_resp.status_code == 201, trigger_resp.text
+        run_id = uuid.UUID(trigger_resp.json()["id"])
+        assert trigger_resp.json()["status"] == "pending"
+
+        # 2. The real worker: claim the pending run, then run the real DAG
+        #    engine against it (dependency wait, retry/timeout machinery,
+        #    per-step + final persistence, pg_notify) -- not a mocked
+        #    StepRunner. Runs synchronously in-process here since there's no
+        #    background worker loop in the test process.
+        claimed = await claim_pending_run()
+        assert claimed == run_id
+        await execute_claimed_run(run_id)
+
+        # 3. Verify the outcome through the same HTTP surface the dashboard
+        #    reads -- not by inspecting the DB directly -- proving the whole
+        #    chain (trigger -> execute -> persist -> serve) actually works
+        #    end to end, not just each half in isolation.
+        detail_resp = await client.get(f"/api/runs/{run_id}", headers=headers)
+        assert detail_resp.status_code == 200, detail_resp.text
+        assert detail_resp.json()["status"] == "succeeded"
+
+        steps_resp = await client.get(f"/api/runs/{run_id}/steps", headers=headers)
+        assert steps_resp.status_code == 200, steps_resp.text
+        steps_by_key = {s["step_key"]: s["status"] for s in steps_resp.json()}
+        assert steps_by_key == {"a": "succeeded", "b": "succeeded"}
