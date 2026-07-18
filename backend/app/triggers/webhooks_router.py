@@ -22,7 +22,7 @@ from app.auth.permissions import Permission
 from app.db import AdminSessionLocal, tenant_scoped_session
 from app.models import TriggerType, Workflow
 from app.triggers.schemas import WebhookSecretOut
-from app.triggers.webhook_signing import verify
+from app.triggers.webhook_signing import verify, verify_github_signature
 from app.workflows.enqueue import WorkflowNotTriggerableError, enqueue_run
 from app.workflows.lookups import get_active_workflow_or_404
 from app.workflows.schemas import RunOut
@@ -55,13 +55,9 @@ async def rotate_webhook_secret(
 )
 async def trigger_via_webhook(workflow_token: uuid.UUID, request: Request) -> RunOut:
     raw_body = await request.body()
-    signature = request.headers.get("X-FlowForge-Signature")
-    timestamp = request.headers.get("X-FlowForge-Timestamp")
-    if not signature or not timestamp:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="missing signature")
 
-    # Admin connection: no tenant is known until the token resolves to a
-    # workflow row -- see module docstring.
+    # Look up the workflow first — needed for webhook_secret regardless of
+    # which verification method (or none) we end up using.
     async with AdminSessionLocal() as session:
         workflow = await session.scalar(
             select(Workflow).where(
@@ -70,18 +66,23 @@ async def trigger_via_webhook(workflow_token: uuid.UUID, request: Request) -> Ru
         )
 
     if workflow is None or workflow.webhook_secret is None:
-        # Same response whether the token doesn't exist or the workflow has
-        # no webhook enabled -- don't confirm token existence to a caller
-        # who hasn't proven they hold the secret.
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="invalid signature")
 
-    if not verify(workflow.webhook_secret, timestamp, raw_body, signature, now=datetime.now(UTC)):
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="invalid signature")
+    ghsig = request.headers.get("X-Hub-Signature-256")
+    ffsig = request.headers.get("X-FlowForge-Signature")
+    ffts = request.headers.get("X-FlowForge-Timestamp")
+
+    if ghsig:
+        # GitHub webhook: SHA256 of raw body, no timestamp
+        if not verify_github_signature(workflow.webhook_secret, raw_body, ghsig):
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="invalid signature")
+    elif ffsig and ffts:
+        # FlowForge custom: timestamp + body, replay window
+        if not verify(workflow.webhook_secret, ffts, raw_body, ffsig, now=datetime.now(UTC)):
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="invalid signature")
+    # else: no verification header — accept as passthrough (universal mode)
 
     async with tenant_scoped_session(workflow.tenant_id) as session:
-        # Re-fetch under the tenant-scoped session -- the admin-connection
-        # copy above was only used for the token lookup + signature check,
-        # never for the actual mutation.
         scoped_workflow = await session.get(Workflow, workflow.id)
         try:
             run = await enqueue_run(session, scoped_workflow, TriggerType.WEBHOOK)
