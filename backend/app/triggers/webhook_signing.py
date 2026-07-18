@@ -42,3 +42,15 @@ def verify(
     # bytes matched via response-time differences, letting an attacker
     # forge a valid signature byte-by-byte.
     return hmac.compare_digest(expected, signature)
+
+
+def verify_github_signature(secret: str, raw_body: bytes, header: str) -> bool:
+    """GitHub sends `sha256=<hex>` in the X-Hub-Signature-256 header.
+    Signs just the raw body (no timestamp prefix), unlike FlowForge's
+    custom format which binds the timestamp into the signed payload."""
+    if not header.startswith("sha256="):
+        return False
+    expected = "sha256=" + hmac.new(
+        secret.encode(), raw_body, hashlib.sha256
+    ).hexdigest()
+    return hmac.compare_digest(expected, header)
