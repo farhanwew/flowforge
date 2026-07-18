@@ -4,15 +4,17 @@ path plus the three edge cases pinned in Prompts/03-api-auth.md: tenant
 spoofing, bad/tampered tokens, and privilege escalation."""
 
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest_asyncio
 from httpx import ASGITransport
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.security import hash_password
+from app.auth.security import hash_password, hash_refresh_token
 from app.main import app
-from app.models import Role, User
+from app.models import RefreshToken, Role, User
 from app.models.tenant import Tenant
 
 PASSWORD = "correct horse battery staple"
@@ -94,7 +96,15 @@ async def test_login_wrong_tenant_slug_rejected(two_tenants_with_login_users) ->
     assert resp.status_code == 401
 
 
-async def test_refresh_rotates_token_and_rejects_replay(two_tenants_with_login_users) -> None:
+async def test_refresh_rotates_token_and_grace_period_tolerates_replay(
+    two_tenants_with_login_users, admin_session: AsyncSession
+) -> None:
+    """Rotation still mints a fresh token pair per call, but a replay of the
+    just-rotated-out token within _REFRESH_GRACE_PERIOD now succeeds instead
+    of hard-failing -- covers the legitimate race where a client's own page
+    reload destroys the JS context before it can persist the newly-issued
+    token (see Prompts entry on the auth-context race). A replay *after*
+    the grace period has elapsed still correctly fails."""
     fx = two_tenants_with_login_users
     async with await _client() as client:
         login_resp = await _login(
@@ -107,13 +117,27 @@ async def test_refresh_rotates_token_and_rejects_replay(two_tenants_with_login_u
         new_refresh = first.json()["refresh_token"]
         assert new_refresh != old_refresh
 
-        # Replaying the rotated-out token must fail.
+        # Immediate replay of the rotated-out token: within the grace
+        # period, so it succeeds and mints yet another fresh pair.
         replay = await client.post("/api/auth/refresh", json={"refresh_token": old_refresh})
-        assert replay.status_code == 401
+        assert replay.status_code == 200
+        assert replay.json()["refresh_token"] not in (old_refresh, new_refresh)
 
-        # The new one still works.
+        # The token from the very first rotation still works too.
         second = await client.post("/api/auth/refresh", json={"refresh_token": new_refresh})
         assert second.status_code == 200
+
+        # Backdate old_refresh's revocation past the grace period (directly
+        # in the DB -- sleeping past a 10s window in a test isn't worth the
+        # real time cost) and confirm a late replay is rejected.
+        row = await admin_session.scalar(
+            select(RefreshToken).where(RefreshToken.token_hash == hash_refresh_token(old_refresh))
+        )
+        row.revoked_at = datetime.now(UTC) - timedelta(seconds=30)
+        await admin_session.commit()
+
+        late_replay = await client.post("/api/auth/refresh", json={"refresh_token": old_refresh})
+        assert late_replay.status_code == 401
 
 
 async def test_logout_revokes_refresh_token(two_tenants_with_login_users) -> None:

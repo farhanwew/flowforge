@@ -36,7 +36,7 @@ from app.models import (
 )
 from app.models.execution_log import LogLevel
 from app.models.tenant import Tenant
-from app.runs.sse import stream_run_events
+from app.runs.sse import stream_run_events, stream_tenant_activity, tenant_activity_channel
 
 PASSWORD = "correct horse battery staple"
 VALID_DAG = {
@@ -503,3 +503,68 @@ async def test_sse_snapshot_on_connect_then_one_delta(
         assert delta == {"run_id": str(run.id), "step_key": "a", "status": "running"}
     finally:
         await agen.aclose()
+
+
+async def test_tenant_activity_stream_signals_on_notify(
+    tenants_and_users, admin_session: AsyncSession
+) -> None:
+    """The tenant-wide stream is signal-only -- no snapshot step (nothing to
+    snapshot), and the notify payload is empty (never parsed as JSON). One
+    NOTIFY on the tenant channel produces exactly one `event: activity`."""
+    fx = tenants_and_users
+
+    agen = stream_tenant_activity(_FakeRequest(), fx["tenant_a"].id)
+    try:
+        # Unlike stream_run_events, this generator has no snapshot step to
+        # synchronize on before the LISTEN is guaranteed registered -- start
+        # __anext__() as a task and give it a moment to reach add_listener()
+        # before firing the notify, or it fires into the void (no replay).
+        next_task = asyncio.ensure_future(agen.__anext__())
+        await asyncio.sleep(0.2)
+
+        await admin_session.execute(
+            text("SELECT pg_notify(:channel, '')"),
+            {"channel": tenant_activity_channel(fx["tenant_a"].id)},
+        )
+        await admin_session.commit()
+
+        event_raw = await asyncio.wait_for(next_task, timeout=5.0)
+        assert event_raw.startswith("event: activity")
+    finally:
+        await agen.aclose()
+
+
+async def test_triggering_a_run_fires_tenant_activity_notify(
+    tenants_and_users, admin_session: AsyncSession
+) -> None:
+    """End-to-end through the real trigger path (not a manually-fired
+    pg_notify like the test above) -- proves enqueue_run's notify actually
+    fires from the REST endpoint a user would hit."""
+    fx = tenants_and_users
+    async with await _client() as client:
+        headers = await _login_headers(
+            client, tenant_slug=fx["tenant_a"].slug, email="editor@a.test"
+        )
+        workflow = await _create_workflow(client, headers)
+
+        agen = stream_tenant_activity(_FakeRequest(), fx["tenant_a"].id)
+        try:
+            trigger_task = asyncio.ensure_future(
+                client.post(f"/api/workflows/{workflow['id']}/runs", headers=headers)
+            )
+            event_raw = await asyncio.wait_for(agen.__anext__(), timeout=5.0)
+            assert event_raw.startswith("event: activity")
+
+            trigger_resp = await trigger_task
+            assert trigger_resp.status_code == 201, trigger_resp.text
+        finally:
+            await agen.aclose()
+
+    # Nothing claims/finishes this run during the test process (no worker
+    # loop running) -- left as 'pending' it would pollute
+    # test_worker_integration.py's claim-ordering tests, which share this
+    # same dev database across the whole suite run.
+    await admin_session.execute(
+        text("DELETE FROM runs WHERE id = :run_id"), {"run_id": trigger_resp.json()["id"]}
+    )
+    await admin_session.commit()

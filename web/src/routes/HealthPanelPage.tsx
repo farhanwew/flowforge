@@ -10,7 +10,19 @@ import { useHealthSummary } from "@/hooks/useHealthSummary";
 import { useRuns, useTriggerRun } from "@/hooks/useRuns";
 import { useToggleSchedule, useUpcomingSchedules } from "@/hooks/useTriggerSetup";
 import { useAuth } from "@/lib/auth-context";
-import { formatCountdown } from "@/lib/format";
+import { formatCountdown, formatElapsed } from "@/lib/format";
+import { useLiveCountdown, useLiveElapsedSeconds } from "@/lib/useLiveCountdown";
+import { useTenantActivity } from "@/lib/useTenantActivity";
+
+function LiveCountdown({ nextFireAt }: { nextFireAt: string }) {
+  const remaining = useLiveCountdown(nextFireAt);
+  return <>{formatCountdown(remaining)}</>;
+}
+
+function LiveTimeAgo({ since }: { since: string | null }) {
+  const elapsed = useLiveElapsedSeconds(since);
+  return <>{formatElapsed(elapsed)}</>;
+}
 
 function StatTile({ label, value }: { label: string; value: string }) {
   return (
@@ -24,6 +36,7 @@ function StatTile({ label, value }: { label: string; value: string }) {
 }
 
 export function HealthPanelPage() {
+  useTenantActivity();
   const { data, isLoading, isError, error } = useHealthSummary();
   // Prompts/08-workflow-completeness.md item 7: a monitoring page pairing
   // aggregate stats with no recent-activity view was an odd gap -- reuses
@@ -79,6 +92,7 @@ export function HealthPanelPage() {
                 <TableRow>
                   <TableHead>Workflow</TableHead>
                   <TableHead>Cron</TableHead>
+                  <TableHead>Last run</TableHead>
                   <TableHead>Next run</TableHead>
                   {canEdit && <TableHead />}
                 </TableRow>
@@ -98,7 +112,10 @@ export function HealthPanelPage() {
                       {s.cron_expr} ({s.timezone})
                     </TableCell>
                     <TableCell className="text-muted-foreground">
-                      {formatCountdown(s.in_seconds)}
+                      <LiveTimeAgo since={s.last_fired_at} />
+                    </TableCell>
+                    <TableCell className="text-muted-foreground">
+                      <LiveCountdown nextFireAt={s.next_fire_at} />
                     </TableCell>
                     {canEdit && (
                       <TableCell className="flex justify-end gap-1">
@@ -131,7 +148,7 @@ export function HealthPanelPage() {
                 {upcoming.data.length === 0 && (
                   <TableRow>
                     <TableCell
-                      colSpan={canEdit ? 4 : 3}
+                      colSpan={canEdit ? 5 : 4}
                       className="text-center text-muted-foreground"
                     >
                       No active schedules.

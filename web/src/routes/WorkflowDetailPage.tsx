@@ -34,6 +34,12 @@ import { useTriggerRun } from "@/hooks/useRuns";
 import { useNextFireTime, useSchedules, useToggleSchedule } from "@/hooks/useTriggerSetup";
 import { useAuth } from "@/lib/auth-context";
 import { formatCountdown } from "@/lib/format";
+import { useLiveCountdown } from "@/lib/useLiveCountdown";
+
+function LiveCountdown({ nextFireAt }: { nextFireAt: string }) {
+  const remaining = useLiveCountdown(nextFireAt);
+  return <>{formatCountdown(remaining)}</>;
+}
 
 export function WorkflowDetailPage() {
   const { workflowId = "" } = useParams();
@@ -174,9 +180,9 @@ export function WorkflowDetailPage() {
             <span className="font-mono text-xs text-muted-foreground">
               {primarySchedule.cron_expr} ({primarySchedule.timezone})
             </span>
-            {primarySchedule.active && nextFire.data?.in_seconds != null && (
+            {primarySchedule.active && nextFire.data?.next_fire_at && (
               <span className="text-xs text-muted-foreground">
-                · Next run {formatCountdown(nextFire.data.in_seconds)}
+                · Next run <LiveCountdown nextFireAt={nextFire.data.next_fire_at} />
               </span>
             )}
             {canEdit && (

@@ -21,6 +21,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import text
 
 from app.db import AdminSessionLocal
+from app.runs.sse import tenant_activity_channel
 
 HEARTBEAT_STALE_AFTER = timedelta(seconds=60)
 
@@ -43,16 +44,22 @@ async def claim_pending_run() -> uuid.UUID | None:
             if row is None:
                 return None
             run_id = row[0]
-            await session.execute(
+            update_result = await session.execute(
                 text(
                     """
                     UPDATE runs
                     SET status = 'running', started_at = now(),
                         locked_at = now(), heartbeat_at = now()
                     WHERE id = :run_id
+                    RETURNING tenant_id
                     """
                 ),
                 {"run_id": str(run_id)},
+            )
+            tenant_id = update_result.scalar_one()
+            await session.execute(
+                text("SELECT pg_notify(:channel, '')"),
+                {"channel": tenant_activity_channel(tenant_id)},
             )
             return run_id
 

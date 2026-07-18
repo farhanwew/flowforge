@@ -281,6 +281,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/runs/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Tenant Activity Events
+         * @description Tenant-wide signal stream -- distinct from `GET /runs/{run_id}/events`
+         *     (per-run step detail). Registered before `/runs/{run_id}` for the same
+         *     reason `health_summary` is: `{run_id}` is a `uuid.UUID` path param, so
+         *     the literal segment "events" would 422 trying to parse as one if this
+         *     route came after it. See Prompts/19-tenant-activity-sse.md.
+         */
+        get: operations["get_tenant_activity_events_api_runs_events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/runs/{run_id}": {
         parameters: {
             query?: never;
@@ -872,6 +896,8 @@ export interface components {
             next_fire_at: string;
             /** In Seconds */
             in_seconds: number;
+            /** Last Fired At */
+            last_fired_at: string | null;
         };
         /** UserOut */
         UserOut: {
@@ -1580,6 +1606,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthSummaryOut"];
+                };
+            };
+        };
+    };
+    get_tenant_activity_events_api_runs_events_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };

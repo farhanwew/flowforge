@@ -14,6 +14,20 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 import type { TriggerConfig } from "@/lib/trigger-config";
+
+// Etc/GMT-N is the POSIX-inverted fixed-offset zone (Etc/GMT-7 = UTC+7,
+// not UTC-7) -- deliberately not Asia/Jakarta-style zones here: a fixed
+// offset never shifts for DST/political changes, which Indonesia's three
+// zones don't observe anyway, so the simpler fixed-offset name is exactly
+// as correct and avoids the free-text field's typo/format confusion this
+// replaces (was a plain <Input>, e.g. someone typing "UTC+7" -- rejected
+// by the backend's zoneinfo validation with no explanation why).
+const TIMEZONE_OPTIONS = [
+  { label: "WIB (UTC+7)", value: "Etc/GMT-7" },
+  { label: "WITA (UTC+8)", value: "Etc/GMT-8" },
+  { label: "WIT (UTC+9)", value: "Etc/GMT-9" },
+  { label: "UTC", value: "UTC" },
+] as const;
 import {
   cronToPreset,
   DEFAULT_PRESET,
@@ -265,7 +279,18 @@ export function TriggerConfigSheet({
 
               <div className="space-y-1">
                 <Label>Timezone</Label>
-                <Input value={timezone} onChange={(e) => setTimezone(e.target.value)} />
+                <Select value={timezone} onValueChange={(value) => value && setTimezone(value)}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {TIMEZONE_OPTIONS.map((tz) => (
+                      <SelectItem key={tz.value} value={tz.value}>
+                        {tz.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
             </>
           )}

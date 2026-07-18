@@ -31,3 +31,10 @@ class MeResponse(BaseModel):
     tenant_id: str
     email: str
     role: str
+
+
+class RegisterRequest(BaseModel):
+    tenant_name: str = Field(min_length=1, max_length=100)
+    tenant_slug: str = Field(min_length=1, max_length=100, pattern=r"^[a-z0-9-]+$")
+    admin_email: str = Field(min_length=1, max_length=320)
+    admin_password: str = Field(min_length=4, max_length=200)

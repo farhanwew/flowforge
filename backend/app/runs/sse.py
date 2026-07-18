@@ -65,6 +65,19 @@ def _asyncpg_dsn() -> str:
     return settings.database_url.replace("postgresql+asyncpg://", "postgresql://", 1)
 
 
+def tenant_activity_channel(tenant_id: uuid.UUID) -> str:
+    """Single source of truth for the tenant-wide NOTIFY channel name --
+    imported by every notify call site (enqueue.py, worker/claim.py,
+    worker/runner.py) and this module's own listener below, so they can't
+    drift apart. Distinct from the per-run `run_{run_id.hex}` channel: this
+    one fires once per run-lifecycle transition (created / running /
+    finalized), never per step, and carries no payload -- it's a pure
+    "something changed, refetch" signal for the list views
+    (HealthPanelPage, RunHistoryPage), not a replacement for the per-run
+    detail stream."""
+    return f"tenant_{tenant_id.hex}_activity"
+
+
 def _sse_event(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
@@ -138,6 +151,41 @@ async def stream_run_events(
             yield _sse_event("delta", event)
             if event.get("run_status") in _TERMINAL_RUN_STATUSES:
                 return
+    finally:
+        _active_streams -= 1
+        if conn is not None:
+            await conn.close()
+
+
+async def stream_tenant_activity(request: Request, tenant_id: uuid.UUID) -> AsyncIterator[str]:
+    """Signal-only tenant-wide stream -- no snapshot (there's nothing to
+    snapshot for a pure "something changed" signal), no payload parsing
+    (the notify payload is empty; the callback ignores it entirely). Every
+    received notification just emits one `event: activity` with no data;
+    the frontend's only reaction is to invalidate its own React Query keys
+    and let the normal GET hooks refetch."""
+    global _active_streams
+    channel = tenant_activity_channel(tenant_id)
+    queue: asyncio.Queue[None] = asyncio.Queue()
+
+    def _on_notify(_conn, _pid, _channel, _payload: str) -> None:
+        queue.put_nowait(None)
+
+    _active_streams += 1
+    conn: asyncpg.Connection | None = None
+    try:
+        conn = await asyncpg.connect(_asyncpg_dsn())
+        await conn.add_listener(channel, _on_notify)
+
+        while True:
+            if await request.is_disconnected():
+                return
+            try:
+                await asyncio.wait_for(queue.get(), timeout=15.0)
+            except TimeoutError:
+                yield ": keep-alive\n\n"
+                continue
+            yield "event: activity\ndata: {}\n\n"
     finally:
         _active_streams -= 1
         if conn is not None:

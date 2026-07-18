@@ -150,6 +150,7 @@ async def upcoming_schedules(
             timezone=schedule.timezone,
             next_fire_at=(fire_at := next_fire_time(schedule.cron_expr, schedule.timezone, now)),
             in_seconds=int((fire_at - now).total_seconds()),
+            last_fired_at=schedule.last_fired_at,
         )
         for schedule, workflow_name in rows
     ]

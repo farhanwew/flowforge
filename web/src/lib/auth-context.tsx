@@ -31,6 +31,14 @@ interface AuthState {
 
 interface AuthContextValue extends AuthState {
   isAuthenticated: boolean;
+  /** True only during the very first silent-refresh attempt on app load
+   * (see the mount effect below). RequireAuth waits on this instead of
+   * deciding "not authenticated" the instant accessToken is still null --
+   * without it, every hard refresh of a protected route flash-redirected
+   * to /login and immediately back, since accessToken starts null and the
+   * silent refresh that would populate it hasn't had a chance to resolve
+   * yet on that very first render. */
+  isBootstrapping: boolean;
   login: (tenantSlug: string, email: string, password: string) => Promise<void>;
   logout: () => void;
   /** Swaps the stored refresh token for a new access token. Called by the
@@ -46,7 +54,16 @@ async function postJson<T>(path: string, body: unknown): Promise<T> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(`${path} failed: HTTP ${res.status}`);
+  if (!res.ok) {
+    let message = `${path} failed: HTTP ${res.status}`;
+    try {
+      const errorBody = await res.json();
+      if (typeof errorBody?.detail === "string") message = errorBody.detail;
+    } catch {
+      // non-JSON response (e.g. nginx error page) -- keep the raw message
+    }
+    throw new Error(message);
+  }
   return res.json() as Promise<T>;
 }
 
@@ -71,6 +88,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     role: null,
     email: null,
   });
+  const [isBootstrapping, setIsBootstrapping] = useState(true);
 
   const applyToken = useCallback(async (accessToken: string): Promise<void> => {
     const me = await fetch("/api/auth/me", {
@@ -147,15 +165,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // On load, there's no access token yet (it's never persisted) but a
   // refresh token might be -- silently exchange it so a page reload doesn't
-  // bounce an already-logged-in user back to the login screen.
+  // bounce an already-logged-in user back to the login screen. isBootstrapping
+  // stays true until this resolves either way, so RequireAuth can tell "still
+  // checking" apart from "actually not logged in".
   useEffect(() => {
-    void refresh();
+    void refresh().finally(() => setIsBootstrapping(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const value = useMemo<AuthContextValue>(
-    () => ({ ...state, isAuthenticated: state.accessToken !== null, login, logout, refresh }),
-    [state, login, logout, refresh],
+    () => ({
+      ...state,
+      isAuthenticated: state.accessToken !== null,
+      isBootstrapping,
+      login,
+      logout,
+      refresh,
+    }),
+    [state, isBootstrapping, login, logout, refresh],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

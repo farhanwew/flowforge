@@ -24,7 +24,12 @@ from app.models import ExecutionLog, Run, RunStatus, RunStep, TriggerType, Workf
 from app.runs.lookups import get_visible_run_or_404
 from app.runs.schemas import ExecutionLogOut, HealthSummaryOut, RunDetailOut, RunStepOut
 from app.runs.serializers import execution_log_out, run_step_out
-from app.runs.sse import TooManyStreamsError, check_stream_capacity, stream_run_events
+from app.runs.sse import (
+    TooManyStreamsError,
+    check_stream_capacity,
+    stream_run_events,
+    stream_tenant_activity,
+)
 from app.workflows.cursor import InvalidCursorError, decode_cursor, encode_cursor
 from app.workflows.schemas import Page, RunOut
 from app.workflows.serializers import run_out
@@ -132,6 +137,30 @@ async def health_summary(
         failed_24h=row.failed_24h,
         success_rate_24h=success_rate,
         avg_duration_seconds_24h=row.avg_duration_seconds_24h,
+    )
+
+
+@router.get("/runs/events")
+async def get_tenant_activity_events(
+    request: Request,
+    principal: Principal = Depends(require(Permission.WORKFLOW_READ)),
+) -> StreamingResponse:
+    """Tenant-wide signal stream -- distinct from `GET /runs/{run_id}/events`
+    (per-run step detail). Registered before `/runs/{run_id}` for the same
+    reason `health_summary` is: `{run_id}` is a `uuid.UUID` path param, so
+    the literal segment "events" would 422 trying to parse as one if this
+    route came after it. See Prompts/19-tenant-activity-sse.md."""
+    try:
+        check_stream_capacity()
+    except TooManyStreamsError as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, detail="too many concurrent streams"
+        ) from exc
+
+    return StreamingResponse(
+        stream_tenant_activity(request, principal.tenant_id),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
 

@@ -20,6 +20,7 @@ from app.engine.results import StepResult
 from app.engine.validator import parse_and_validate
 from app.models.run import RunStatus
 from app.models.run_step import StepStatus
+from app.runs.sse import tenant_activity_channel
 
 _STEP_STATUS_MAP = {
     "succeeded": StepStatus.SUCCEEDED,
@@ -172,7 +173,7 @@ async def execute_claimed_run(run_id: uuid.UUID) -> None:
         final_status = RunStatus.FAILED
         error_message = f"unexpected engine error: {e}"
 
-    await _finalize_run(run_id, final_status, error_message)
+    await _finalize_run(tenant_id, run_id, final_status, error_message)
     await _write_log(
         tenant_id, run_id, None,
         "info" if final_status == RunStatus.SUCCEEDED else "error",
@@ -312,7 +313,9 @@ async def _persist_step_result(
         )
 
 
-async def _finalize_run(run_id: uuid.UUID, status: RunStatus, error: str | None) -> None:
+async def _finalize_run(
+    tenant_id: uuid.UUID, run_id: uuid.UUID, status: RunStatus, error: str | None
+) -> None:
     async with AdminSessionLocal() as session:
         async with session.begin():
             await session.execute(
@@ -328,4 +331,8 @@ async def _finalize_run(run_id: uuid.UUID, status: RunStatus, error: str | None)
                     "channel": f"run_{run_id.hex}",
                     "payload": json.dumps({"run_id": str(run_id), "run_status": status.value}),
                 },
+            )
+            await session.execute(
+                text("SELECT pg_notify(:channel, '')"),
+                {"channel": tenant_activity_channel(tenant_id)},
             )

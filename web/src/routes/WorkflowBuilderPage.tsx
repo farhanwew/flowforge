@@ -159,10 +159,19 @@ function WorkflowBuilderInner() {
     }, 0);
     idCounter.current = maxSuffix;
 
-    const activeSchedule = existingSchedules.data?.find((s) => s.active);
-    if (activeSchedule) {
-      existingScheduleIdRef.current = activeSchedule.id;
-      setTrigger({ type: "schedule", cronExpr: activeSchedule.cron_expr, timezone: activeSchedule.timezone });
+    // Prefer an active schedule, but a paused one still counts as "this
+    // workflow's trigger is a schedule" -- filtering to `s.active` only
+    // meant editing a workflow whose sole schedule was paused showed
+    // "Manual" in the trigger node (wrong: the schedule still exists, it's
+    // just suspended) and never captured its id into
+    // existingScheduleIdRef, so afterSave's edit-mode PATCH had nothing to
+    // target. Pausing/resuming stays a WorkflowDetailPage action either
+    // way -- this only fixes what the builder *shows* and reconciles on
+    // save.
+    const schedule = existingSchedules.data?.find((s) => s.active) ?? existingSchedules.data?.[0];
+    if (schedule) {
+      existingScheduleIdRef.current = schedule.id;
+      setTrigger({ type: "schedule", cronExpr: schedule.cron_expr, timezone: schedule.timezone });
     } else if (existingWorkflow.data.webhook_token) {
       setTrigger({ type: "webhook" });
     }

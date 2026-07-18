@@ -21,11 +21,13 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { useCursorPagination } from "@/hooks/useCursorPagination";
 import { useDeleteRun, useRuns } from "@/hooks/useRuns";
 import { useAuth } from "@/lib/auth-context";
+import { useTenantActivity } from "@/lib/useTenantActivity";
 
 const STATUS_TABS = ["all", "running", "succeeded", "failed"] as const;
 const TERMINAL_STATUSES = new Set(["succeeded", "failed", "timed_out", "cancelled", "interrupted"]);
 
 export function RunHistoryPage() {
+  useTenantActivity();
   const [statusFilter, setStatusFilter] = useState<(typeof STATUS_TABS)[number]>("all");
   const pagination = useCursorPagination();
   const [logsRunId, setLogsRunId] = useState<string | null>(null);

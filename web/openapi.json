@@ -1068,6 +1068,31 @@
         ]
       }
     },
+    "/api/runs/events": {
+      "get": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Get Tenant Activity Events",
+        "description": "Tenant-wide signal stream -- distinct from `GET /runs/{run_id}/events`\n(per-run step detail). Registered before `/runs/{run_id}` for the same\nreason `health_summary` is: `{run_id}` is a `uuid.UUID` path param, so\nthe literal segment \"events\" would 422 trying to parse as one if this\nroute came after it. See Prompts/19-tenant-activity-sse.md.",
+        "operationId": "get_tenant_activity_events_api_runs_events_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/runs/{run_id}": {
       "get": {
         "tags": [
@@ -2741,6 +2766,18 @@
           "in_seconds": {
             "type": "integer",
             "title": "In Seconds"
+          },
+          "last_fired_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Fired At"
           }
         },
         "type": "object",
@@ -2751,7 +2788,8 @@
           "cron_expr",
           "timezone",
           "next_fire_at",
-          "in_seconds"
+          "in_seconds",
+          "last_fired_at"
         ],
         "title": "UpcomingScheduleOut"
       },
