@@ -122,3 +122,43 @@ repoint for rollback" above for exactly what it does to `current_version_id`),
 and `/workflows/:id/edit` reuses the builder canvas, loading the existing `dag_definition` and
 trigger config into builder state and saving via `PATCH` with `expected_lock_version` — the
 same optimistic-concurrency contract diagrammed above, including the 409 path on a stale edit.
+
+## Visual ↔ Code toggle
+
+Both the builder (`WorkflowBuilderPage`) and the read-only detail page (`WorkflowDetailPage`)
+have an Eye/Code2 icon toggle in the DAG card header, switching between the React Flow canvas
+and a raw-JSON view (`CodeView.tsx`, `react-simple-code-editor` + `prismjs` for highlighting,
+no new server surface).
+
+The two pages use it differently:
+
+- **Builder (editable):** switching to Code serializes the current `{name, steps}` draft
+  (`dag-json.ts`'s `serializeDag`) into the editor. Switching back to Visual re-parses the
+  edited text (`parseDag`) and, only if it's shape-valid, dispatches `builderReducer`'s
+  existing `reset` action and updates `name` — same entry point the AI-generate flow already
+  uses. An invalid edit stays in Code mode with an inline error instead of silently discarding
+  the user's typing. Sync is deliberately **on-switch only, not real-time**: parsing every
+  keystroke would mean a canvas reset (or an error flash) on every incomplete edit.
+  `parseDag` only checks the rough shape needed to safely become `BuilderStep[]` (ids, types,
+  array/object fields) — it does **not** duplicate `validateDag`'s semantic checks (dangling
+  `depends_on`, cycles, per-type config); those still run at Save time either way.
+- **Detail page (read-only):** Code mode just `JSON.stringify`s the current version's already-
+  saved `dag_definition` — there's no local draft to parse edits back into, since this page
+  renders server state, not builder state. The editor is mounted with `readOnly`. Actually
+  changing a workflow's definition still goes through `/workflows/:id/edit`.
+
+Both toggles are visible to every role that can reach the page (including Viewer on the detail
+page) — Code mode there is inspection only, gated by the same read permission as the canvas
+it replaces, not a separate write surface.
+
+Two gaps a first-time user would otherwise hit, both closed directly in Code mode rather than
+pushed off to separate docs:
+
+- **Trigger config isn't in the JSON.** `dag_definition` is only ever `{name, steps}` —
+  trigger (manual/schedule/webhook) is separate state with its own endpoints. An `(i)` tooltip
+  next to the toggle says so explicitly, so the JSON isn't mistaken for the full picture.
+- **An empty canvas has nothing to teach id/config conventions from.** Switching the builder
+  to Code mode with zero steps shows `EXAMPLE_DAG_JSON` (`dag-json.ts`) — a real, directly
+  Save-able 3-step chain (`http` → `delay` → `conditional`) — instead of `{"steps": []}`,
+  demonstrating the `{type}_{counter}`-style id convention, `depends_on` chaining, per-type
+  `config` shapes, and the `steps["id"]["output"]["field"]` expression syntax all at once.
