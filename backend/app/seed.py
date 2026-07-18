@@ -234,7 +234,10 @@ async def seed() -> None:
                 print("Tenant 'flowforge' already has all seed workflows -- skipping.")
                 return
             admin = await session.scalar(
-                select(User).where(User.tenant_id == existing.id, User.email == "admin@flowforge.test")
+                select(User).where(
+                    User.tenant_id == existing.id,
+                    User.email == "admin@flowforge.test",
+                )
             )
             if admin is None:
                 print("Admin user not found -- skipping re-seed.")

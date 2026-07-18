@@ -1,8 +1,7 @@
 # FlowForge
 
 A real-time, multi-tenant workflow orchestration engine — a self-hosted blend of Zapier's
-workflow engine and GitHub Actions' execution model. Built as a 4-day technical test; see
-[`Details`](./APP_DETAILS.md) for the original brief and [`PLAN.md`](./PLAN.md) for
+workflow engine and GitHub Actions' execution model; see [`Details`](./APP_DETAILS.md) for the original brief and [`PLAN.md`](./PLAN.md) for
 the architecture this was built against.
 
 [![CI](https://github.com/farhanwew/flowforge/actions/workflows/ci.yml/badge.svg)](https://github.com/farhanwew/flowforge/actions/workflows/ci.yml)
@@ -25,8 +24,6 @@ the architecture this was built against.
   - [Try it in 2 minutes](#try-it-in-2-minutes)
   - [Run pieces individually (dev)](#run-pieces-individually-dev)
   - [Architecture overview](#architecture-overview)
-    - [User-request flow (visual)](#user-request-flow-visual)
-    - [AI generation flow (full)](#ai-generation-flow-full)
   - [Requirement coverage (spec A–G)](#requirement-coverage-spec-ag)
   - [Data layer](#data-layer)
   - [Environment variables](#environment-variables)
@@ -45,12 +42,6 @@ watch them execute in real time — steps light up as they start/succeed/fail, w
 run-history log and a 24h health panel. Every entity is tenant-scoped and enforced at the
 database level with Postgres Row-Level Security, not just filtered in application code.
 
-**Stack:** Python 3.12 + FastAPI (async) + SQLAlchemy 2.0/asyncpg + Alembic on the backend;
-Postgres 16 doubles as the durable run queue (`SELECT ... FOR UPDATE SKIP LOCKED`) and the
-real-time pub/sub bus (`LISTEN`/`NOTIFY` → SSE) — no Redis/Celery/RabbitMQ needed. The
-frontend is React 18 + TypeScript (Vite) with TanStack Query, shadcn/ui, and
-`@xyflow/react` + `dagre` for DAG rendering. See [ADR 0002](./docs/adr/0002-execution-model.md)
-for why Postgres-as-queue was chosen over a dedicated broker.
 
 ## Tech stack trade-offs
 
@@ -65,7 +56,7 @@ for why Postgres-as-queue was chosen over a dedicated broker.
 | API style | REST only | + GraphQL (spec bonus) | Time went to hardening the required REST surface (rate limiting, pagination, RBAC, RLS) over a second API style with its own N+1/auth concerns. |
 | Infra | Multi-stage Docker + docker-compose | Kubernetes/Helm | Runs anywhere without a cluster to operate; see [`docs/infra-design.md`](./docs/infra-design.md) for the production-scale (AWS) equivalent. |
 
-Full reasoning per choice: [`PLAN.md`](./PLAN.md#1-tech-stack-fit-for-a-4-day-mvp-not-resume-driven).
+<!-- Full reasoning per choice: [`PLAN.md`](./PLAN.md#1-tech-stack-fit-for-a-4-day-mvp-not-resume-driven). -->
 
 ## Quick start (Docker)
 
@@ -200,7 +191,7 @@ flowchart TB
     PubSub -.->|"pg_notify → SSE"| API
 ```
 
-### User-request flow (visual)
+<!-- ### User-request flow (visual) -->
 
 ```mermaid
 sequenceDiagram
@@ -234,7 +225,7 @@ sequenceDiagram
     API-->>Web: live status update
 ```
 
-### AI generation flow (full)
+<!-- ### AI generation flow (full) -->
 
 ```mermaid
 sequenceDiagram
@@ -282,7 +273,7 @@ Detailed docs, each with diagrams:
 
 ## Requirement coverage (spec A–G)
 
-Mapped against [`APP_DETAILS.md`](./APP_DETAILS.md):
+<!-- Mapped against [`APP_DETAILS.md`](./APP_DETAILS.md): -->
 
 | # | Requirement | Status | Where |
 |---|---|---|---|
@@ -426,12 +417,23 @@ instructions to the model).
 
 ## Layout
 
-```text
-backend/app/engine/    DAG parser/validator, dependency-driven executor, step handlers
-backend/app/worker/    claim/execute/notify + heartbeat sweep (its own container)
-backend/               FastAPI + SQLAlchemy async + Alembic
-web/                    React + TypeScript (Vite) SPA
-Prompts/                per-feature build prompts + shared context (see Prompts/README.md)
-docs/adr/               architecture decision records
-docs/                   architecture docs (data model, engine, auth, triggers, realtime, AI, deployment)
+```
+backend/                    FastAPI + SQLAlchemy async + Alembic
+  app/auth/                 JWT auth, RBAC, refresh tokens
+  app/ai/                   NL → DAG generation (LLM gateway + prompts)
+  app/engine/               DAG parse, validate, topo-sort, step execution
+  app/workflows/            CRUD + versioning / optimistic concurrency
+  app/triggers/             manual / cron / webhook (HMAC-signed)
+  app/models/               SQLAlchemy models + RLS
+  app/worker/               claim → execute → notify loop (separate container)
+  migrations/               Alembic (safe, batch backfill)
+  tests/                    pytest (unit + integration + e2e + RLS)
+web/                        React 18 + TypeScript (Vite) SPA
+  src/components/           shadcn/ui + React Flow canvas + AI chat
+  src/routes/               TanStack Query pages (Login, Builder, Runs, …)
+  src/lib/                  SSE client, auth context, hooks
+Prompts/                    Per-feature build prompts (see Prompts/README.md)
+docs/                       Architecture docs, data model, engine, auth, triggers, realtime, AI
+  docs/adr/                 Decision records (tenant isolation, execution model, AI)
+scripts/                    Debug helpers (export OpenAPI, viewer click test)
 ```
