@@ -549,14 +549,26 @@ async def test_triggering_a_run_fires_tenant_activity_notify(
 
         agen = stream_tenant_activity(_FakeRequest(), fx["tenant_a"].id)
         try:
-            trigger_task = asyncio.ensure_future(
-                client.post(f"/api/workflows/{workflow['id']}/runs", headers=headers)
-            )
-            event_raw = await asyncio.wait_for(agen.__anext__(), timeout=5.0)
-            assert event_raw.startswith("event: activity")
+            # Same ordering requirement as test_tenant_activity_stream_
+            # signals_on_notify above: start __anext__() as a task and give
+            # it a moment to reach add_listener() *before* anything that
+            # could pg_notify -- triggering the run concurrently with no
+            # head start races the listener's own asyncpg connect against
+            # the trigger request's full stack (auth, DB writes, enqueue),
+            # and under CI's DB latency the notify can fire before the
+            # LISTEN is registered, silently dropping it (fire-and-forget,
+            # no replay) and hanging until the timeout. Passed locally by
+            # accident, not by design -- flaked in CI.
+            next_task = asyncio.ensure_future(agen.__anext__())
+            await asyncio.sleep(0.2)
 
-            trigger_resp = await trigger_task
+            trigger_resp = await client.post(
+                f"/api/workflows/{workflow['id']}/runs", headers=headers
+            )
             assert trigger_resp.status_code == 201, trigger_resp.text
+
+            event_raw = await asyncio.wait_for(next_task, timeout=5.0)
+            assert event_raw.startswith("event: activity")
         finally:
             await agen.aclose()
 
