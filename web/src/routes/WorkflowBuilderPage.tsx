@@ -173,7 +173,7 @@ function WorkflowBuilderInner() {
       existingScheduleIdRef.current = schedule.id;
       setTrigger({ type: "schedule", cronExpr: schedule.cron_expr, timezone: schedule.timezone });
     } else if (existingWorkflow.data.webhook_token) {
-      setTrigger({ type: "webhook" });
+      setTrigger({ type: "webhook", provider: "generic" });
     }
   }, [isEditMode, existingWorkflow.data, existingVersion.data, existingSchedules.data, existingSchedules.isLoading]);
 
@@ -717,7 +717,9 @@ function WorkflowBuilderInner() {
           <DialogHeader>
             <DialogTitle>Webhook created</DialogTitle>
             <DialogDescription>
-              This secret is shown once and can't be retrieved again -- copy it now.
+              {trigger.type === "webhook" && trigger.provider === "github"
+                ? "Paste this secret into GitHub → Settings → Webhooks → Secret. This secret is shown once -- copy it now."
+                : "This secret is shown once and can't be retrieved again -- copy it now."}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">

@@ -13,7 +13,7 @@ import {
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
-import type { TriggerConfig } from "@/lib/trigger-config";
+import type { TriggerConfig, WebhookProvider } from "@/lib/trigger-config";
 
 // Etc/GMT-N is the POSIX-inverted fixed-offset zone (Etc/GMT-7 = UTC+7,
 // not UTC-7) -- deliberately not Asia/Jakarta-style zones here: a fixed
@@ -178,6 +178,9 @@ export function TriggerConfigSheet({
   );
   const [cronMode, setCronMode] = useState<"custom" | "preset">("custom");
   const [preset, setPreset] = useState<CronPreset>(DEFAULT_PRESET);
+  const [webhookProvider, setWebhookProvider] = useState<WebhookProvider>(
+    trigger.type === "webhook" ? trigger.provider : "generic",
+  );
 
   // Re-sync the draft whenever the sheet is (re)opened -- same
   // discard-on-close-without-save contract as StepConfigSheet.
@@ -187,6 +190,7 @@ export function TriggerConfigSheet({
     const initialCron = trigger.type === "schedule" ? trigger.cronExpr : "0 * * * *";
     setCronExpr(initialCron);
     setTimezone(trigger.type === "schedule" ? trigger.timezone : "UTC");
+    setWebhookProvider(trigger.type === "webhook" ? trigger.provider : "generic");
     // Best-effort: if the existing cron matches a preset shape, open in
     // Preset mode showing it decomposed; otherwise (hand-written/complex
     // expression) default to Custom so nothing is silently reinterpreted.
@@ -210,6 +214,8 @@ export function TriggerConfigSheet({
     const finalCron = cronMode === "preset" ? presetToCron(preset) : cronExpr;
     if (type === "schedule") {
       onSave({ type: "schedule", cronExpr: finalCron, timezone });
+    } else if (type === "webhook") {
+      onSave({ type: "webhook", provider: webhookProvider });
     } else {
       onSave({ type });
     }
@@ -296,10 +302,28 @@ export function TriggerConfigSheet({
           )}
 
           {type === "webhook" && (
-            <p className="text-sm text-muted-foreground">
-              A webhook URL and signing secret will be generated after you save this workflow --
-              the secret is shown once, so copy it then.
-            </p>
+            <>
+              <div className="space-y-1">
+                <Label>Provider</Label>
+                <Select
+                  value={webhookProvider}
+                  onValueChange={(v) => v && setWebhookProvider(v as WebhookProvider)}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="github">GitHub</SelectItem>
+                    <SelectItem value="generic">Generic (passthrough)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <p className="text-sm text-muted-foreground">
+                {webhookProvider === "github"
+                  ? "Paste the generated secret into GitHub → Settings → Webhooks → Secret. GitHub will sign each request with it."
+                  : "Any service can POST to this URL. Requests without a signature header are accepted as-is."}
+              </p>
+            </>
           )}
 
           <Button className="w-full" onClick={handleSave}>
