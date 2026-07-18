@@ -53,7 +53,7 @@ docker compose exec api alembic upgrade head          # manual migration
 - Frontend code is baked into the web image. After changes: `docker compose up -d --build web`
 - Migrations run automatically via `entrypoint.sh` on container start. No manual step needed.
 - `export_openapi.py` needs `DATABASE_URL`, `ADMIN_DATABASE_URL`, `JWT_SECRET_KEY` set in env — it imports `app.main` which loads `Settings()` eagerly.
-- Seed credentials: `admin@acme.test` / `flowforge-dev-password`, tenant slug `acme`.
+- Seed credentials: `admin@flowforge.test` / `flowforge-dev-password`, tenant slug `flowforge`.
 - `seed.py` checks for a specific workflow name to decide idempotency. When adding new seed workflows, update that check to the newest workflow name.
 
 ## Testing

@@ -17,9 +17,9 @@ SELECT count(*) AS visible_with_no_tenant_set FROM workflows;
 -- 2. Set the session to tenant A (see `select id, slug from tenants;` for
 --    real ids from your seed) and confirm only that tenant's rows are
 --    visible.
-SELECT set_config('app.tenant_id', (SELECT id::text FROM tenants WHERE slug = 'acme'), true);
-SELECT count(*) AS visible_as_acme FROM workflows;
--- expect: > 0 (the seeded acme workflow)
+SELECT set_config('app.tenant_id', (SELECT id::text FROM tenants WHERE slug = 'flowforge'), true);
+SELECT count(*) AS visible_as_flowforge FROM workflows;
+-- expect: > 0 (the seeded flowforge workflow)
 
 -- 3. Switch to a tenant that has no data and confirm isolation -- zero rows,
 --    not an error, not another tenant's rows.
@@ -30,8 +30,8 @@ SELECT count(*) AS visible_as_unknown_tenant FROM workflows;
 -- 4. The same policy applies to every RLS-scoped table -- runs, run_steps,
 --    execution_logs, schedules, users, workflow_versions. Spot-check a
 --    second one:
-SELECT set_config('app.tenant_id', (SELECT id::text FROM tenants WHERE slug = 'acme'), true);
-SELECT count(*) AS runs_visible_as_acme FROM runs;
+SELECT set_config('app.tenant_id', (SELECT id::text FROM tenants WHERE slug = 'flowforge'), true);
+SELECT count(*) AS runs_visible_as_flowforge FROM runs;
 
 -- 5. Confirm superuser bypass is real (this is *why* the app must never
 --    connect as `flowforge`/POSTGRES_USER for request-serving code) --

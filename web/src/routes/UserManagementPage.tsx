@@ -135,7 +135,7 @@ export function UserManagementPage() {
               <Input
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="editor@acme.test"
+                placeholder="editor@flowforge.test"
               />
             </div>
             <div className="space-y-1">

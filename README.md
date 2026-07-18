@@ -2,7 +2,7 @@
 
 A real-time, multi-tenant workflow orchestration engine — a self-hosted blend of Zapier's
 workflow engine and GitHub Actions' execution model. Built as a 4-day technical test; see
-[`APP_DETAILS.md`](./APP_DETAILS.md) for the original brief and [`PLAN.md`](./PLAN.md) for
+[`Details`](./APP_DETAILS.md) for the original brief and [`PLAN.md`](./PLAN.md) for
 the architecture this was built against.
 
 [![CI](https://github.com/farhanwew/flowforge/actions/workflows/ci.yml/badge.svg)](https://github.com/farhanwew/flowforge/actions/workflows/ci.yml)
@@ -17,18 +17,23 @@ the architecture this was built against.
 
 ## Contents
 
-- [What this is](#what-this-is)
-- [Tech stack trade-offs](#tech-stack-trade-offs)
-- [Quick start](#quick-start-docker)
-- [Try it in 2 minutes](#try-it-in-2-minutes)
-- [Run pieces individually (dev)](#run-pieces-individually-dev)
-- [Architecture overview](#architecture-overview)
-- [Requirement coverage (spec A–G)](#requirement-coverage-spec-ag)
-- [Data layer](#data-layer)
-- [Environment variables](#environment-variables)
-- [Testing](#testing)
-- [AI-assisted build process](#ai-assisted-build-process)
-- [Trade-offs & what I'd improve with more time](#trade-offs--what-id-improve-with-more-time)
+- [FlowForge](#flowforge)
+  - [Contents](#contents)
+  - [What this is](#what-this-is)
+  - [Tech stack trade-offs](#tech-stack-trade-offs)
+  - [Quick start (Docker)](#quick-start-docker)
+  - [Try it in 2 minutes](#try-it-in-2-minutes)
+  - [Run pieces individually (dev)](#run-pieces-individually-dev)
+  - [Architecture overview](#architecture-overview)
+    - [User-request flow (visual)](#user-request-flow-visual)
+    - [AI generation flow (full)](#ai-generation-flow-full)
+  - [Requirement coverage (spec A–G)](#requirement-coverage-spec-ag)
+  - [Data layer](#data-layer)
+  - [Environment variables](#environment-variables)
+  - [Testing](#testing)
+  - [AI-assisted build process](#ai-assisted-build-process)
+  - [Trade-offs \& what I'd improve with more time](#trade-offs--what-id-improve-with-more-time)
+  - [Layout](#layout)
 
 ---
 
@@ -96,13 +101,13 @@ docker compose exec api python -m app.seed
 
 | Email | Password | Role |
 |---|---|---|
-| `admin@acme.test` | `flowforge-dev-password` | Admin |
-| `editor@acme.test` | `flowforge-dev-password` | Editor |
-| `viewer@acme.test` | `flowforge-dev-password` | Viewer |
+| `admin@flowforge.test` | `flowforge-dev-password` | Admin |
+| `editor@flowforge.test` | `flowforge-dev-password` | Editor |
+| `viewer@flowforge.test` | `flowforge-dev-password` | Viewer |
 
-(tenant slug: `acme` — dev-only credentials, see `backend/app/seed.py`)
+(tenant slug: `flowforge` — dev-only credentials, see `backend/app/seed.py`)
 
-1. Open <http://localhost:8080>, log in as `admin@acme.test`.
+1. Open <http://localhost:8080>, log in as `admin@flowforge.test`.
 2. Open the seeded workflow — see its DAG rendered visually.
 3. Click **Run** and watch steps light up live via SSE as they execute.
 4. Open **Run history** to see per-step logs, duration, and outcome.
@@ -114,7 +119,7 @@ Or skip the UI and drive the API directly:
 ```bash
 curl -X POST http://localhost:8000/api/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"tenant_slug":"acme","email":"admin@acme.test","password":"flowforge-dev-password"}'
+  -d '{"tenant_slug":"flowforge","email":"admin@flowforge.test","password":"flowforge-dev-password"}'
 ```
 
 ## Run pieces individually (dev)

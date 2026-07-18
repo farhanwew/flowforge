@@ -220,7 +220,7 @@ CONDITIONAL_OPERATORS_DAG = {
 async def seed() -> None:
     async with SessionLocal() as session:
         async with session.begin():
-            existing = await session.scalar(select(Tenant).where(Tenant.slug == "acme"))
+            existing = await session.scalar(select(Tenant).where(Tenant.slug == "flowforge"))
 
     if existing is not None:
         async with tenant_scoped_session(existing.id) as session:
@@ -231,22 +231,22 @@ async def seed() -> None:
                 )
             )
             if existing_wf is not None:
-                print("Tenant 'acme' already has all seed workflows -- skipping.")
+                print("Tenant 'flowforge' already has all seed workflows -- skipping.")
                 return
             admin = await session.scalar(
-                select(User).where(User.tenant_id == existing.id, User.email == "admin@acme.test")
+                select(User).where(User.tenant_id == existing.id, User.email == "admin@flowforge.test")
             )
             if admin is None:
                 print("Admin user not found -- skipping re-seed.")
                 return
             await _seed_workflows(session, existing.id, admin.id)
-            print("Seeded missing workflows into existing tenant 'acme'.")
+            print("Seeded missing workflows into existing tenant 'flowforge'.")
             return
 
     # Fresh seed: tenant + users + workflows
     async with SessionLocal() as session:
         async with session.begin():
-            tenant = Tenant(name="Acme Corp", slug="acme")
+            tenant = Tenant(name="FlowForge", slug="flowforge")
             session.add(tenant)
             await session.flush()
             tenant_id = tenant.id
@@ -254,19 +254,19 @@ async def seed() -> None:
     async with tenant_scoped_session(tenant_id) as session:
         admin = User(
             tenant_id=tenant_id,
-            email="admin@acme.test",
+            email="admin@flowforge.test",
             password_hash=SEED_PASSWORD_HASH,
             role=Role.ADMIN,
         )
         editor = User(
             tenant_id=tenant_id,
-            email="editor@acme.test",
+            email="editor@flowforge.test",
             password_hash=SEED_PASSWORD_HASH,
             role=Role.EDITOR,
         )
         viewer = User(
             tenant_id=tenant_id,
-            email="viewer@acme.test",
+            email="viewer@flowforge.test",
             password_hash=SEED_PASSWORD_HASH,
             role=Role.VIEWER,
         )
@@ -275,7 +275,7 @@ async def seed() -> None:
 
         await _seed_workflows(session, tenant_id, admin.id)
 
-    print(f"Seeded tenant '{tenant_id}' (acme) with 3 users and 6 workflows.")
+    print(f"Seeded tenant '{tenant_id}' (flowforge) with 3 users and 6 workflows.")
 
 
 async def _seed_workflows(session, tenant_id, created_by_id):

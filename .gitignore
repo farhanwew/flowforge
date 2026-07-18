@@ -24,3 +24,7 @@ web/dist/
 Thumbs.db
 .idea/
 .vscode/
+
+# Local-only notes, not part of the submission (e.g. video demo script)
+DEMO-SCRIPT*.md
+demo/

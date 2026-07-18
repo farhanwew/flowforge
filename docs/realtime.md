@@ -265,7 +265,7 @@ up the full stack for most of this session. Once resolved, the full stack
 (`docker compose up --build`) was brought up and driven end-to-end against
 the real API — not mocks:
 
-- Logged in as the seeded `admin@acme.test` user, got a real access token.
+- Logged in as the seeded `admin@flowforge.test` user, got a real access token.
 - Listed workflows, triggered a run (`POST /workflows/{id}/runs`), and
   confirmed `RunDetailOut.dag_definition` carries the full node/edge set
   (`fetch` → `wait`) immediately, before checking status.
