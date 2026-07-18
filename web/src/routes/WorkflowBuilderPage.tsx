@@ -10,7 +10,7 @@ import {
 import type { Node, NodeTypes } from "@xyflow/react";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { Sparkles } from "lucide-react";
+import { Code2, Eye, Info, Sparkles } from "lucide-react";
 
 import { AddStepTypeDialog } from "@/components/AddStepTypeDialog";
 import { AiChatPanel } from "@/components/AiChatPanel";
@@ -19,6 +19,8 @@ import { BuilderStepList } from "@/components/BuilderStepList";
 import { BuilderStepNode } from "@/components/BuilderStepNode";
 import type { BuilderStepNodeData } from "@/components/BuilderStepNode";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { CodeView } from "@/components/CodeView";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   Dialog,
   DialogContent,
@@ -48,6 +50,7 @@ import {
 import { layoutDag } from "@/lib/dag-layout";
 import type { BuilderStep, BuilderStepType } from "@/lib/builder-state";
 import { ROOT_ANCHOR_ID, builderReducer, initialBuilderState } from "@/lib/builder-state";
+import { EXAMPLE_DAG_JSON, parseDag, serializeDag } from "@/lib/dag-json";
 import { validateDag } from "@/lib/dag-validate";
 import { DEFAULT_TRIGGER } from "@/lib/trigger-config";
 import type { TriggerConfig } from "@/lib/trigger-config";
@@ -112,6 +115,9 @@ function WorkflowBuilderInner() {
   // URL filled in yet, never even reaching the webhook-reveal step).
   const [validationError, setValidationError] = useState<string | null>(null);
   const [aiPanelOpen, setAiPanelOpen] = useState(false);
+  const [viewMode, setViewMode] = useState<"visual" | "code">("visual");
+  const [codeText, setCodeText] = useState("");
+  const [codeError, setCodeError] = useState<string | null>(null);
 
   const existingWorkflow = useWorkflow(isEditMode ? workflowId : null);
   const existingVersion = useCurrentVersion(isEditMode ? workflowId : null);
@@ -153,10 +159,19 @@ function WorkflowBuilderInner() {
     }, 0);
     idCounter.current = maxSuffix;
 
-    const activeSchedule = existingSchedules.data?.find((s) => s.active);
-    if (activeSchedule) {
-      existingScheduleIdRef.current = activeSchedule.id;
-      setTrigger({ type: "schedule", cronExpr: activeSchedule.cron_expr, timezone: activeSchedule.timezone });
+    // Prefer an active schedule, but a paused one still counts as "this
+    // workflow's trigger is a schedule" -- filtering to `s.active` only
+    // meant editing a workflow whose sole schedule was paused showed
+    // "Manual" in the trigger node (wrong: the schedule still exists, it's
+    // just suspended) and never captured its id into
+    // existingScheduleIdRef, so afterSave's edit-mode PATCH had nothing to
+    // target. Pausing/resuming stays a WorkflowDetailPage action either
+    // way -- this only fixes what the builder *shows* and reconciles on
+    // save.
+    const schedule = existingSchedules.data?.find((s) => s.active) ?? existingSchedules.data?.[0];
+    if (schedule) {
+      existingScheduleIdRef.current = schedule.id;
+      setTrigger({ type: "schedule", cronExpr: schedule.cron_expr, timezone: schedule.timezone });
     } else if (existingWorkflow.data.webhook_token) {
       setTrigger({ type: "webhook" });
     }
@@ -228,6 +243,35 @@ function WorkflowBuilderInner() {
     },
     [],
   );
+
+  // Sync only happens on switch, not on every keystroke -- see CodeView's
+  // comment. Switching to Code re-serializes from the latest builder state
+  // every time (so it never shows a stale snapshot from a prior visit).
+  // Switching back to Visual re-parses and validates shape before
+  // dispatching "reset" -- an invalid edit stays in Code mode with an
+  // inline error instead of silently discarding the user's typing.
+  const onSwitchToCode = useCallback(() => {
+    setCodeText(state.steps.length === 0 ? EXAMPLE_DAG_JSON : serializeDag(name, state.steps));
+    setCodeError(null);
+    setViewMode("code");
+  }, [name, state.steps]);
+
+  const onSwitchToVisual = useCallback(() => {
+    const result = parseDag(codeText);
+    if (!result.ok) {
+      setCodeError(result.error);
+      return;
+    }
+    const maxSuffix = result.steps.reduce((max, s) => {
+      const match = /_(\d+)$/.exec(s.id);
+      return match ? Math.max(max, Number(match[1])) : max;
+    }, idCounter.current);
+    idCounter.current = maxSuffix;
+    dispatch({ type: "reset", steps: result.steps });
+    if (result.name) setName(result.name);
+    setCodeError(null);
+    setViewMode("visual");
+  }, [codeText]);
 
   const onApplyAiDag = useCallback(
     (steps: BuilderStep[], dagName?: string) => {
@@ -538,28 +582,73 @@ function WorkflowBuilderInner() {
 
       <div className="grid grid-cols-3 gap-4">
         <Card className="col-span-2 h-[500px]">
-          <CardHeader>
-            <CardTitle className="text-sm">
-              Click the trigger node to set how this runs; click a step to configure it; use + to
-              add the next step
-            </CardTitle>
+          <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
+            <div className="flex items-center gap-1.5">
+              <CardTitle className="text-sm">
+                {viewMode === "visual"
+                  ? "Click the trigger node to set how this runs; click a step to configure it; use + to add the next step"
+                  : "Edit the DAG definition as JSON. Switch back to Visual to apply your changes."}
+              </CardTitle>
+              <Tooltip>
+                <TooltipTrigger type="button">
+                  <Info className="size-3.5 shrink-0 text-muted-foreground" />
+                </TooltipTrigger>
+                <TooltipContent side="right" className="max-w-xs">
+                  <p className="text-[10px]">
+                    Trigger settings (manual/schedule/webhook) are separate from this JSON --
+                    edit via the trigger node in Visual mode.
+                  </p>
+                </TooltipContent>
+              </Tooltip>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <Button
+                type="button"
+                variant={viewMode === "visual" ? "secondary" : "ghost"}
+                size="icon"
+                title="Visual mode"
+                disabled={viewMode === "visual"}
+                onClick={onSwitchToVisual}
+              >
+                <Eye className="size-4" />
+              </Button>
+              <Button
+                type="button"
+                variant={viewMode === "code" ? "secondary" : "ghost"}
+                size="icon"
+                title="Code mode"
+                disabled={viewMode === "code"}
+                onClick={onSwitchToCode}
+              >
+                <Code2 className="size-4" />
+              </Button>
+            </div>
           </CardHeader>
           <CardContent className="h-[420px]">
-            <ReactFlow
-              nodes={nodes}
-              edges={edges}
-              onNodesChange={onNodesChange}
-              onEdgesChange={onEdgesChange}
-              nodeTypes={nodeTypes}
-              fitView
-              nodesConnectable={false}
-              nodesDraggable={false}
-              elementsSelectable={false}
-              onNodeClick={() => {}}
-            >
-              <Background />
-              <Controls showInteractive={false} />
-            </ReactFlow>
+            {viewMode === "visual" ? (
+              <ReactFlow
+                nodes={nodes}
+                edges={edges}
+                onNodesChange={onNodesChange}
+                onEdgesChange={onEdgesChange}
+                nodeTypes={nodeTypes}
+                fitView
+                nodesConnectable={false}
+                nodesDraggable={false}
+                elementsSelectable={false}
+                onNodeClick={() => {}}
+              >
+                <Background />
+                <Controls showInteractive={false} />
+              </ReactFlow>
+            ) : (
+              <div className="flex h-full flex-col gap-2">
+                {codeError && <ErrorState message={codeError} />}
+                <div className="min-h-0 flex-1">
+                  <CodeView value={codeText} onChange={setCodeText} />
+                </div>
+              </div>
+            )}
           </CardContent>
         </Card>
 

@@ -20,7 +20,14 @@ logger = logging.getLogger("flowforge.worker")
 POLL_INTERVAL_SECONDS = 1.0
 SWEEP_INTERVAL_SECONDS = 30.0
 HEARTBEAT_INTERVAL_SECONDS = 15.0
-SCHEDULER_INTERVAL_SECONDS = 60.0
+# Was 60.0 -- since this tick's own cadence is unaligned with the cron
+# grid it's checking (it starts counting from worker startup, not from any
+# `:00` boundary), a 60s interval meant up to ~59s of visible lag between
+# "cron says due" (what the frontend's next_fire_time countdown shows) and
+# the scheduler tick actually noticing and firing. The query itself is a
+# cheap `SELECT ... FOR UPDATE SKIP LOCKED` over active schedules, so
+# ticking this often is not a real cost -- matches POLL_INTERVAL_SECONDS.
+SCHEDULER_INTERVAL_SECONDS = 2.0
 
 
 async def _run_with_heartbeat(run_id: uuid.UUID) -> None:

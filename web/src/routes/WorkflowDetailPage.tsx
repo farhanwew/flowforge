@@ -1,10 +1,13 @@
 import { useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import { Code2, Eye, Info } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { CodeView } from "@/components/CodeView";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   Dialog,
   DialogContent,
@@ -31,6 +34,12 @@ import { useTriggerRun } from "@/hooks/useRuns";
 import { useNextFireTime, useSchedules, useToggleSchedule } from "@/hooks/useTriggerSetup";
 import { useAuth } from "@/lib/auth-context";
 import { formatCountdown } from "@/lib/format";
+import { useLiveCountdown } from "@/lib/useLiveCountdown";
+
+function LiveCountdown({ nextFireAt }: { nextFireAt: string }) {
+  const remaining = useLiveCountdown(nextFireAt);
+  return <>{formatCountdown(remaining)}</>;
+}
 
 export function WorkflowDetailPage() {
   const { workflowId = "" } = useParams();
@@ -54,6 +63,7 @@ export function WorkflowDetailPage() {
   const [rollbackTarget, setRollbackTarget] = useState<number | null>(null);
   const [deleteVersionTarget, setDeleteVersionTarget] = useState<number | null>(null);
   const [clickedStep, setClickedStep] = useState<StepInfo | null>(null);
+  const [viewMode, setViewMode] = useState<"visual" | "code">("visual");
 
   const stepsById = useMemo(() => {
     const steps = (version.data?.dag_definition?.steps as DagStep[] | undefined) ?? [];
@@ -170,9 +180,9 @@ export function WorkflowDetailPage() {
             <span className="font-mono text-xs text-muted-foreground">
               {primarySchedule.cron_expr} ({primarySchedule.timezone})
             </span>
-            {primarySchedule.active && nextFire.data?.in_seconds != null && (
+            {primarySchedule.active && nextFire.data?.next_fire_at && (
               <span className="text-xs text-muted-foreground">
-                · Next run {formatCountdown(nextFire.data.in_seconds)}
+                · Next run <LiveCountdown nextFireAt={nextFire.data.next_fire_at} />
               </span>
             )}
             {canEdit && (
@@ -210,22 +220,71 @@ export function WorkflowDetailPage() {
       {updateWorkflow.isError && <ErrorState message={errorMessage(updateWorkflow.error)} />}
 
       <Card className="h-[500px]">
-        <CardHeader>
-          <CardTitle className="text-sm">Current version DAG</CardTitle>
+        <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
+          <div className="flex items-center gap-1.5">
+            <CardTitle className="text-sm">Current version DAG</CardTitle>
+            <Tooltip>
+              <TooltipTrigger type="button">
+                <Info className="size-3.5 text-muted-foreground" />
+              </TooltipTrigger>
+              <TooltipContent side="right" className="max-w-xs">
+                <p className="text-[10px]">
+                  Trigger settings (manual/schedule/webhook) are separate from this JSON -- see
+                  the "Trigger" row above.
+                </p>
+              </TooltipContent>
+            </Tooltip>
+          </div>
+          {version.data && (
+            <div className="flex shrink-0 items-center gap-1">
+              <Button
+                type="button"
+                variant={viewMode === "visual" ? "secondary" : "ghost"}
+                size="icon"
+                title="Visual mode"
+                disabled={viewMode === "visual"}
+                onClick={() => setViewMode("visual")}
+              >
+                <Eye className="size-4" />
+              </Button>
+              <Button
+                type="button"
+                variant={viewMode === "code" ? "secondary" : "ghost"}
+                size="icon"
+                title="Code mode"
+                disabled={viewMode === "code"}
+                onClick={() => setViewMode("code")}
+              >
+                <Code2 className="size-4" />
+              </Button>
+            </div>
+          )}
         </CardHeader>
         <CardContent className="h-[420px]">
           {version.data ? (
-            <DagCanvas
-              dagDefinition={version.data.dag_definition as unknown as DagDefinition}
-              onNodeClick={(nodeId) => {
-                const s = stepsById.get(nodeId);
-                if (s) setClickedStep({
-                  id: s.id, type: s.type,
-                  config: (s as unknown as Record<string, unknown>).config as Record<string, unknown> ?? {},
-                  depends_on: (s as unknown as Record<string, unknown>).depends_on as string[] ?? [],
-                });
-              }}
-            />
+            viewMode === "visual" ? (
+              <DagCanvas
+                dagDefinition={version.data.dag_definition as unknown as DagDefinition}
+                onNodeClick={(nodeId) => {
+                  const s = stepsById.get(nodeId);
+                  if (s) setClickedStep({
+                    id: s.id, type: s.type,
+                    config: (s as unknown as Record<string, unknown>).config as Record<string, unknown> ?? {},
+                    depends_on: (s as unknown as Record<string, unknown>).depends_on as string[] ?? [],
+                  });
+                }}
+              />
+            ) : (
+              // Read-only here -- unlike the builder's Code mode, this page
+              // has no local draft state to parse edits back into (it
+              // renders the server's already-saved version). Editing a
+              // workflow's definition still goes through the Edit page.
+              <CodeView
+                value={JSON.stringify(version.data.dag_definition, null, 2)}
+                onChange={() => {}}
+                readOnly
+              />
+            )
           ) : (
             <p className="text-sm text-muted-foreground">No version yet.</p>
           )}

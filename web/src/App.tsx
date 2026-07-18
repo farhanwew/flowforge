@@ -8,6 +8,7 @@ import { AuthProvider } from "@/lib/auth-context";
 import { HealthPanelPage } from "@/routes/HealthPanelPage";
 import { LiveRunPage } from "@/routes/LiveRunPage";
 import { LoginPage } from "@/routes/LoginPage";
+import { RegisterPage } from "@/routes/RegisterPage";
 import { RunHistoryPage } from "@/routes/RunHistoryPage";
 import { UserManagementPage } from "@/routes/UserManagementPage";
 import { WorkflowBuilderPage } from "@/routes/WorkflowBuilderPage";
@@ -31,6 +32,7 @@ export function App() {
       <AuthProvider>
         <BrowserRouter>
           <Routes>
+            <Route path="/register" element={<RegisterPage />} />
             <Route path="/login" element={<LoginPage />} />
             <Route
               element={

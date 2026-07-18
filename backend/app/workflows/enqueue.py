@@ -3,9 +3,11 @@
 one eligibility rule (soft-deleted / inactive workflows can't be triggered)
 so it can't be forgotten at one of three call sites."""
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Run, RunStatus, TriggerType, Workflow
+from app.runs.sse import tenant_activity_channel
 
 
 class WorkflowNotTriggerableError(Exception):
@@ -28,4 +30,11 @@ async def enqueue_run(db: AsyncSession, workflow: Workflow, trigger_type: Trigge
     )
     db.add(run)
     await db.flush()
+    # Single choke point for every trigger path (manual/webhook/scheduled)
+    # -- see Prompts/19-tenant-activity-sse.md. Empty payload: this is a
+    # pure "something changed" signal, not a data channel.
+    await db.execute(
+        text("SELECT pg_notify(:channel, '')"),
+        {"channel": tenant_activity_channel(workflow.tenant_id)},
+    )
     return run

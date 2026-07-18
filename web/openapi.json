@@ -5,6 +5,47 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/auth/register": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Register",
+        "operationId": "register_api_auth_register_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessTokenOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/auth/login": {
       "post": {
         "tags": [
@@ -28,7 +69,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TokenResponse"
+                  "$ref": "#/components/schemas/AccessTokenOut"
                 }
               }
             }
@@ -53,33 +94,13 @@
         ],
         "summary": "Refresh",
         "operationId": "refresh_api_auth_refresh_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RefreshRequest"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TokenResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/AccessTokenOut"
                 }
               }
             }
@@ -94,29 +115,9 @@
         ],
         "summary": "Logout",
         "operationId": "logout_api_auth_logout_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RefreshRequest"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "204": {
             "description": "Successful Response"
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
           }
         }
       }
@@ -1068,6 +1069,31 @@
         ]
       }
     },
+    "/api/runs/events": {
+      "get": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Get Tenant Activity Events",
+        "description": "Tenant-wide signal stream -- distinct from `GET /runs/{run_id}/events`\n(per-run step detail). Registered before `/runs/{run_id}` for the same\nreason `health_summary` is: `{run_id}` is a `uuid.UUID` path param, so\nthe literal segment \"events\" would 422 trying to parse as one if this\nroute came after it. See Prompts/19-tenant-activity-sse.md.",
+        "operationId": "get_tenant_activity_events_api_runs_events_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/runs/{run_id}": {
       "get": {
         "tags": [
@@ -1102,6 +1128,46 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Delete Run",
+        "description": "Hard delete -- editor+admin (same permission `delete_version` uses\nfor a destructive-but-editor-allowed action, deliberately looser than\n`delete_workflow`'s admin-only WORKFLOW_DELETE). `run_steps.run_id` and\n`execution_logs.run_id` both have ondelete=\"CASCADE\" on runs.id, so no\nmanual cleanup is needed here. A pending/running run is 409'd instead\nof deleted -- the worker may still be writing steps/logs to it.",
+        "operationId": "delete_run_api_runs__run_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
           },
           "422": {
             "description": "Validation Error",
@@ -1739,6 +1805,50 @@
         ]
       }
     },
+    "/api/ai/reason-stream": {
+      "post": {
+        "tags": [
+          "ai"
+        ],
+        "summary": "Reason Stream",
+        "operationId": "reason_stream_api_ai_reason_stream_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerateDagRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/health": {
       "get": {
         "summary": "Health",
@@ -1765,6 +1875,24 @@
   },
   "components": {
     "schemas": {
+      "AccessTokenOut": {
+        "properties": {
+          "access_token": {
+            "type": "string",
+            "title": "Access Token"
+          },
+          "token_type": {
+            "type": "string",
+            "title": "Token Type",
+            "default": "bearer"
+          }
+        },
+        "type": "object",
+        "required": [
+          "access_token"
+        ],
+        "title": "AccessTokenOut"
+      },
       "CreateUserRequest": {
         "properties": {
           "email": {
@@ -1844,6 +1972,17 @@
             "maxLength": 2000,
             "minLength": 1,
             "title": "Description"
+          },
+          "reasoning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning"
           }
         },
         "type": "object",
@@ -2148,20 +2287,42 @@
         ],
         "title": "Page[WorkflowVersionOut]"
       },
-      "RefreshRequest": {
+      "RegisterRequest": {
         "properties": {
-          "refresh_token": {
+          "tenant_name": {
             "type": "string",
-            "maxLength": 512,
+            "maxLength": 100,
             "minLength": 1,
-            "title": "Refresh Token"
+            "title": "Tenant Name"
+          },
+          "tenant_slug": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[a-z0-9-]+$",
+            "title": "Tenant Slug"
+          },
+          "admin_email": {
+            "type": "string",
+            "maxLength": 320,
+            "minLength": 1,
+            "title": "Admin Email"
+          },
+          "admin_password": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 4,
+            "title": "Admin Password"
           }
         },
         "type": "object",
         "required": [
-          "refresh_token"
+          "tenant_name",
+          "tenant_slug",
+          "admin_email",
+          "admin_password"
         ],
-        "title": "RefreshRequest"
+        "title": "RegisterRequest"
       },
       "Role": {
         "type": "string",
@@ -2584,29 +2745,6 @@
         "type": "object",
         "title": "SchedulePatch"
       },
-      "TokenResponse": {
-        "properties": {
-          "access_token": {
-            "type": "string",
-            "title": "Access Token"
-          },
-          "refresh_token": {
-            "type": "string",
-            "title": "Refresh Token"
-          },
-          "token_type": {
-            "type": "string",
-            "title": "Token Type",
-            "default": "bearer"
-          }
-        },
-        "type": "object",
-        "required": [
-          "access_token",
-          "refresh_token"
-        ],
-        "title": "TokenResponse"
-      },
       "TriggerType": {
         "type": "string",
         "enum": [
@@ -2646,6 +2784,18 @@
           "in_seconds": {
             "type": "integer",
             "title": "In Seconds"
+          },
+          "last_fired_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Fired At"
           }
         },
         "type": "object",
@@ -2656,7 +2806,8 @@
           "cron_expr",
           "timezone",
           "next_fire_at",
-          "in_seconds"
+          "in_seconds",
+          "last_fired_at"
         ],
         "title": "UpcomingScheduleOut"
       },

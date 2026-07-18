@@ -2,6 +2,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
 import { queryKeys } from "@/lib/query-keys";
+import type { components } from "@/api/schema";
+
+type ScheduleOut = components["schemas"]["ScheduleOut"];
 
 /** Used by the edit-workflow flow to detect an existing schedule trigger
  * (there's no dedicated "does this workflow have a schedule" field on
@@ -77,10 +80,27 @@ export function useUpdateSchedule() {
       if (error) throw error;
       return data;
     },
-    onSuccess: (_data, variables) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.schedules(variables.workflowId) });
+    onSuccess: (data, variables) => {
+      // setQueryData, not just invalidateQueries -- WorkflowDetailPage's
+      // "Next run" countdown reads straight off the `schedules` cache
+      // (`primarySchedule = schedules.data?.[0]`), and relying on
+      // invalidate-triggers-refetch left a window (reported live: a paused
+      // schedule's countdown kept ticking for 5+ seconds) where the UI
+      // still showed the pre-mutation row. Patching the array in place is
+      // synchronous with this same render pass, no round trip needed.
+      queryClient.setQueryData(
+        queryKeys.schedules(variables.workflowId),
+        (old: ScheduleOut[] | undefined) => old?.map((s) => (s.id === data.id ? data : s)),
+      );
       void queryClient.invalidateQueries({ queryKey: queryKeys.nextFire(variables.workflowId) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.upcomingSchedules() });
+      // queryKeys.upcomingSchedules() with no arg produces
+      // ["schedules-upcoming", undefined] -- a structural mismatch against
+      // the actually-cached ["schedules-upcoming", 8] (HealthPanelPage
+      // calls useUpcomingSchedules(8)), so that call was a silent no-op:
+      // the Upcoming Schedules row (and its ticking countdown) stayed
+      // stale until the 30s refetchInterval caught up. exact: false with
+      // just the string prefix matches any limit.
+      void queryClient.invalidateQueries({ queryKey: ["schedules-upcoming"], exact: false });
     },
   });
 }
@@ -98,10 +118,29 @@ export function useToggleSchedule() {
       if (error) throw error;
       return data;
     },
-    onSuccess: (_data, variables) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.schedules(variables.workflowId) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.nextFire(variables.workflowId) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.upcomingSchedules() });
+    onSuccess: (data, variables) => {
+      // Same setQueryData reasoning as useUpdateSchedule above -- this is
+      // the mutation that actually reproduced the stale-countdown report.
+      queryClient.setQueryData(
+        queryKeys.schedules(variables.workflowId),
+        (old: ScheduleOut[] | undefined) => old?.map((s) => (s.id === data.id ? data : s)),
+      );
+      // Pausing: we know the answer without a round trip -- zero active
+      // schedules means the backend's own next_fire_time replies with
+      // nulls (see next_schedule_fire), so set that directly instead of
+      // leaving the old countdown's target in cache until refetch lands.
+      // Resuming: the new next_fire_at needs the backend's cron math, so
+      // that direction still goes through invalidate -> refetch.
+      if (!variables.active) {
+        queryClient.setQueryData(queryKeys.nextFire(variables.workflowId), {
+          schedule_id: null,
+          next_fire_at: null,
+          in_seconds: null,
+        });
+      } else {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.nextFire(variables.workflowId) });
+      }
+      void queryClient.invalidateQueries({ queryKey: ["schedules-upcoming"], exact: false });
       void queryClient.invalidateQueries({ queryKey: ["workflows"], exact: false });
     },
   });

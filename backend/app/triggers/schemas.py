@@ -72,6 +72,13 @@ class UpcomingScheduleOut(BaseModel):
     timezone: str
     next_fire_at: datetime
     in_seconds: int
+    # Distinguishes "next run in 10s" from "and a run for the *previous*
+    # occurrence just succeeded" -- without this, a short cron interval
+    # makes a freshly-recomputed countdown (jumping straight to the
+    # following occurrence, never to 0) look like stale/wrong data next to
+    # a Recent Runs row that already shows succeeded. See
+    # Prompts/19-tenant-activity-sse.md.
+    last_fired_at: datetime | None
 
 
 class WebhookSecretOut(BaseModel):

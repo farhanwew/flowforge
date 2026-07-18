@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
-import { Navigate, useLocation, useNavigate } from "react-router-dom";
+import { Navigate, Link, useLocation, useNavigate } from "react-router-dom";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -30,7 +30,7 @@ export function LoginPage() {
       await login(tenantSlug, email, password);
       navigate("/", { replace: true });
     } catch (err) {
-      setError(errorMessage(err) || "Login failed -- check your credentials.");
+      setError(errorMessage(err) || "Invalid credentials or server error. Please try again.");
     } finally {
       setSubmitting(false);
     }
@@ -69,6 +69,10 @@ export function LoginPage() {
         <Button type="submit" className="w-full" disabled={submitting}>
           {submitting ? "Signing in..." : "Sign in"}
         </Button>
+        <p className="text-center text-xs text-muted-foreground">
+          Don't have an account?{" "}
+          <Link to="/register" className="underline">Create one</Link>
+        </p>
       </form>
     </div>
   );

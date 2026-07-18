@@ -36,7 +36,7 @@ from app.models import (
 )
 from app.models.execution_log import LogLevel
 from app.models.tenant import Tenant
-from app.runs.sse import stream_run_events
+from app.runs.sse import stream_run_events, stream_tenant_activity, tenant_activity_channel
 
 PASSWORD = "correct horse battery staple"
 VALID_DAG = {
@@ -316,6 +316,126 @@ async def test_cross_tenant_run_access_returns_404_not_403(
     assert events_resp.status_code == 404
 
 
+async def test_delete_run_guards_and_cascades(
+    tenants_and_users, admin_session: AsyncSession
+) -> None:
+    """A running/pending run can't be deleted (409 -- the worker may still
+    be writing to it); a terminal-status run can, and its steps/logs are
+    gone afterward via ondelete="CASCADE" on runs.id, not manual cleanup."""
+    fx = tenants_and_users
+    async with await _client() as client:
+        headers = await _login_headers(
+            client, tenant_slug=fx["tenant_a"].slug, email="editor@a.test"
+        )
+        workflow = await _create_workflow(client, headers)
+        wf_id = uuid.UUID(workflow["id"])
+        v_id = uuid.UUID(workflow["current_version_id"])
+
+        running_run = await _make_run(
+            admin_session, tenant_id=fx["tenant_a"].id, workflow_id=wf_id, version_id=v_id,
+            status=RunStatus.RUNNING,
+        )
+        in_progress_resp = await client.delete(f"/api/runs/{running_run.id}", headers=headers)
+        assert in_progress_resp.status_code == 409
+
+        done_run = await _make_run(
+            admin_session, tenant_id=fx["tenant_a"].id, workflow_id=wf_id, version_id=v_id,
+            status=RunStatus.SUCCEEDED,
+        )
+        admin_session.add(
+            RunStep(
+                tenant_id=fx["tenant_a"].id,
+                run_id=done_run.id,
+                step_key="a",
+                type=StepType.DELAY,
+                status=StepStatus.SUCCEEDED,
+            )
+        )
+        admin_session.add(
+            ExecutionLog(
+                ts=datetime.now(UTC),
+                tenant_id=fx["tenant_a"].id,
+                run_id=done_run.id,
+                step_key="a",
+                level=LogLevel.INFO,
+                message="line",
+            )
+        )
+        await admin_session.commit()
+
+        delete_resp = await client.delete(f"/api/runs/{done_run.id}", headers=headers)
+        assert delete_resp.status_code == 204
+
+        get_resp = await client.get(f"/api/runs/{done_run.id}", headers=headers)
+        assert get_resp.status_code == 404
+
+    remaining_steps = await admin_session.scalar(
+        text("select count(*) from run_steps where run_id = :rid"), {"rid": done_run.id}
+    )
+    remaining_logs = await admin_session.scalar(
+        text("select count(*) from execution_logs where run_id = :rid"), {"rid": done_run.id}
+    )
+    assert remaining_steps == 0
+    assert remaining_logs == 0
+
+
+async def test_cross_tenant_delete_run_returns_404(
+    tenants_and_users, admin_session: AsyncSession
+) -> None:
+    fx = tenants_and_users
+    async with await _client() as client:
+        headers_a = await _login_headers(
+            client, tenant_slug=fx["tenant_a"].slug, email="editor@a.test"
+        )
+        workflow = await _create_workflow(client, headers_a)
+        run = await _make_run(
+            admin_session,
+            tenant_id=fx["tenant_a"].id,
+            workflow_id=uuid.UUID(workflow["id"]),
+            version_id=uuid.UUID(workflow["current_version_id"]),
+            status=RunStatus.SUCCEEDED,
+        )
+
+        headers_b = await _login_headers(
+            client, tenant_slug=fx["tenant_b"].slug, email="editor@b.test"
+        )
+        resp = await client.delete(f"/api/runs/{run.id}", headers=headers_b)
+    assert resp.status_code == 404
+
+
+async def test_viewer_role_cannot_delete_run(
+    tenants_and_users, admin_session: AsyncSession
+) -> None:
+    fx = tenants_and_users
+    viewer = User(
+        tenant_id=fx["tenant_a"].id,
+        email="viewer@a.test",
+        password_hash=hash_password(PASSWORD),
+        role=Role.VIEWER,
+    )
+    admin_session.add(viewer)
+    await admin_session.commit()
+
+    async with await _client() as client:
+        editor_headers = await _login_headers(
+            client, tenant_slug=fx["tenant_a"].slug, email="editor@a.test"
+        )
+        workflow = await _create_workflow(client, editor_headers)
+        run = await _make_run(
+            admin_session,
+            tenant_id=fx["tenant_a"].id,
+            workflow_id=uuid.UUID(workflow["id"]),
+            version_id=uuid.UUID(workflow["current_version_id"]),
+            status=RunStatus.SUCCEEDED,
+        )
+
+        viewer_headers = await _login_headers(
+            client, tenant_slug=fx["tenant_a"].slug, email="viewer@a.test"
+        )
+        resp = await client.delete(f"/api/runs/{run.id}", headers=viewer_headers)
+    assert resp.status_code == 403
+
+
 class _FakeRequest:
     """Minimal stand-in for FastAPI's Request -- stream_run_events only
     calls is_disconnected(), never anything else on it."""
@@ -383,3 +503,68 @@ async def test_sse_snapshot_on_connect_then_one_delta(
         assert delta == {"run_id": str(run.id), "step_key": "a", "status": "running"}
     finally:
         await agen.aclose()
+
+
+async def test_tenant_activity_stream_signals_on_notify(
+    tenants_and_users, admin_session: AsyncSession
+) -> None:
+    """The tenant-wide stream is signal-only -- no snapshot step (nothing to
+    snapshot), and the notify payload is empty (never parsed as JSON). One
+    NOTIFY on the tenant channel produces exactly one `event: activity`."""
+    fx = tenants_and_users
+
+    agen = stream_tenant_activity(_FakeRequest(), fx["tenant_a"].id)
+    try:
+        # Unlike stream_run_events, this generator has no snapshot step to
+        # synchronize on before the LISTEN is guaranteed registered -- start
+        # __anext__() as a task and give it a moment to reach add_listener()
+        # before firing the notify, or it fires into the void (no replay).
+        next_task = asyncio.ensure_future(agen.__anext__())
+        await asyncio.sleep(0.2)
+
+        await admin_session.execute(
+            text("SELECT pg_notify(:channel, '')"),
+            {"channel": tenant_activity_channel(fx["tenant_a"].id)},
+        )
+        await admin_session.commit()
+
+        event_raw = await asyncio.wait_for(next_task, timeout=5.0)
+        assert event_raw.startswith("event: activity")
+    finally:
+        await agen.aclose()
+
+
+async def test_triggering_a_run_fires_tenant_activity_notify(
+    tenants_and_users, admin_session: AsyncSession
+) -> None:
+    """End-to-end through the real trigger path (not a manually-fired
+    pg_notify like the test above) -- proves enqueue_run's notify actually
+    fires from the REST endpoint a user would hit."""
+    fx = tenants_and_users
+    async with await _client() as client:
+        headers = await _login_headers(
+            client, tenant_slug=fx["tenant_a"].slug, email="editor@a.test"
+        )
+        workflow = await _create_workflow(client, headers)
+
+        agen = stream_tenant_activity(_FakeRequest(), fx["tenant_a"].id)
+        try:
+            trigger_task = asyncio.ensure_future(
+                client.post(f"/api/workflows/{workflow['id']}/runs", headers=headers)
+            )
+            event_raw = await asyncio.wait_for(agen.__anext__(), timeout=5.0)
+            assert event_raw.startswith("event: activity")
+
+            trigger_resp = await trigger_task
+            assert trigger_resp.status_code == 201, trigger_resp.text
+        finally:
+            await agen.aclose()
+
+    # Nothing claims/finishes this run during the test process (no worker
+    # loop running) -- left as 'pending' it would pollute
+    # test_worker_integration.py's claim-ordering tests, which share this
+    # same dev database across the whole suite run.
+    await admin_session.execute(
+        text("DELETE FROM runs WHERE id = :run_id"), {"run_id": trigger_resp.json()["id"]}
+    )
+    await admin_session.commit()
