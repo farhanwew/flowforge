@@ -131,15 +131,12 @@ directly unit-tested), `lib/dag-layout.ts` (dagre layout shared with branch 06's
 
 ## Verification performed
 
-Backend: 12 tests (`test_ai_service.py`, `test_ai_integration.py`) against a mocked
-provider — valid-first-try, invalid-then-repaired, permanently-invalid, provider-error,
-prompt-injection-contained, RBAC denial, oversized-input rejection. Full suite: 123 passing.
+Backend: 12 tests + 1 new (`test_reasoning_disabled_skips_reason_step`) covering
+the CoT toggle. Integration tests (`test_ai_integration.py`) assert the `reasoning`
+field in responses.
 
-Frontend: `tsc -b` / `vite build` / `vitest run` all pass; 20 `lib/*.test.ts` cases total
-(`builder-state.ts` covers add-child off the root anchor and off a real step, id-collision
-no-op, conditional if-true/if-false wiring, delete-leaf, delete-middle-reconnects,
-delete-root, delete-conditional-branch-target, delete-nonexistent-noop, update-config,
-rename, reset, plus `defaultConfigFor`).
+Frontend: `tsc -b` / `vite build` / `vitest run` all pass; 69 tests total across
+6 test files.
 
 Live-stack (`docker compose up --build`, real Postgres, no mocks): `POST /workflows` with a
 builder-shaped `dag_definition` succeeded end-to-end — the Save path is contract-compatible
@@ -167,11 +164,78 @@ tests) — the bug was entirely in a CSS side effect no unit test or `vite build
 Real-browser testing is not optional for this kind of UI; it found the one bug class that
 static checks structurally cannot.
 
-### CI gap found and fixed
+## Chat UI Panel
 
-Separately, `.github/workflows/ci.yml`'s `web` job only ran `typecheck` + `build` —
-`npm run test` (vitest) was never actually wired into CI, on this branch *or* branch 06.
-Every "vitest passes" claim in this doc and in `docs/realtime.md` was true locally but not
-enforced by CI. Fixed: added a `Test` step (`npm run test`) to the `web` job, ordered before
-`build` so a broken build can't mask a failing test. Retroactively noted in
-`docs/realtime.md`.
+A slide-in chat panel (`web/src/components/AiChatPanel.tsx`) was added to the workflow
+builder in `feat/ux-improvements`. It replaces the previously-removed textarea+button
+entry point with a full chat-style interface.
+
+**Opening:** A ✨ button in the builder header bar (alongside Save / Run / Save & Run)
+toggles the panel. The panel is always mounted — it slides in/out with a CSS
+`translate-x` transition rather than being conditionally rendered — so streaming
+connections and in-flight mutations survive panel close.
+
+**Chat flow (single-shot):**
+1. User types a description → textarea, Enter or Send button
+2. Reasoning streams token-by-token via SSE (see below)
+3. When reasoning completes, DAG is generated via the existing `POST /api/ai/generate-dag`
+4. Result shows step summary (numbered list with type icons and badges)
+5. "Apply to Canvas" loads the steps into the interactive builder and closes the panel
+
+**Background generation:** If the user closes the panel while generation is still
+running, the result appears as a persistent `sonner` toast: "AI generated N steps —
+[Apply]". Clicking "Apply" loads the DAG onto the canvas. The SSE stream uses
+`openWhenHidden: true` so it continues past panel close.
+
+**Markdown rendering:** Reasoning text is rendered with a lightweight inline parser
+(`StreamMarkdown` component) supporting `**bold**`, `` `inline code` ``, `- bullet`,
+`1. numbered`, and `### heading`. No full markdown library was added — the reasoning
+output is typically structured plain text, and a 200KB library would be unjustified.
+
+## Two-Step Reasoning (Chain of Thought)
+
+Enabled by default via `AI_ENABLE_REASONING=true`. Setting it to `false` skips the
+reasoning step and falls back to a single direct-to-DAG call.
+
+**Phase 1 — Reasoning (`POST /api/ai/reason-stream`):**
+- SSE endpoint returning `text/event-stream`
+- The provider calls the model with `REASONING_SYSTEM_PROMPT` and `stream=True`
+- Chunks are yielded as `data: <text>\n\n` events, terminated by `data: [DONE]\n\n`
+- Errors are signaled as `data: [ERROR] <message>\n\n`
+- The frontend accumulates chunks into a string displayed in real time
+
+**Phase 2 — Generation (`POST /api/ai/generate-dag`):**
+- The frontend sends the accumulated reasoning text in the `reasoning` field
+- If `reasoning` is provided (non-null), `generate_and_validate()` skips its own
+  internal `reason()` call — no duplicate LLM call
+- The existing validate-and-repair loop runs as before on the generated DAG
+- Response includes `reasoning` alongside `dag_definition` for display
+
+**Reasoning prompt** (`REASONING_SYSTEM_PROMPT` in `app/ai/prompts.py`):
+Instructs the model to break down the workflow description into individual steps,
+identifying each step's type, dependencies, and branching logic. Explicitly teaches
+expression syntax (`steps.<id>.output.<field>`) to prevent invented variable names.
+
+## Expression Syntax in Prompts
+
+An early production bug: the few-shot conditional example used `"expression": "count > 10"`.
+The model learned this pattern and generated expressions with invented variables that
+failed at runtime (e.g., `count > 5`, `if status == 200`).
+
+**Fix applied:**
+- **System prompt** now includes explicit expression rules: dot notation
+  (`steps.fetch_users.output.status_code == 200`), available functions (`len`),
+  built-in modules (`json`, `datetime`, `math`, `re`, `random`), and the rule
+  "ALWAYS reference step outputs, never invent variables."
+- **Few-shot example** changed from `"expression": "count > 10"` to
+  `"expression": "len(steps.check_inventory.output.body) > 10"`.
+- **Reasoning prompt** also teaches expression syntax so the CoT text includes
+  correct expression references, which are then carried into the generation step.
+
+## Backend: provider timeout
+
+`AI_TIMEOUT_SECONDS=60` (env var) is injected into the OpenAI SDK client at
+construction time (`timeout=settings.ai_timeout_seconds`). Both `reason()` and
+`reason_stream()` use the same client, so the timeout applies to all provider calls.
+A timeout is raised as `openai.APIError` → caught by `ProviderError` → mapped to
+502 at the router.

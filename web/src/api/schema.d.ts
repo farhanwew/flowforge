@@ -553,6 +553,8 @@ export interface components {
             dag_definition: {
                 [key: string]: unknown;
             };
+            /** Reasoning */
+            reasoning?: string | null;
         };
         /** HTTPValidationError */
         HTTPValidationError: {

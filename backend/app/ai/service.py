@@ -1,8 +1,14 @@
-"""The validate-and-repair loop: generate -> parse_and_validate (the exact
-branch-02 guard, reused verbatim, not reimplemented) -> on failure, feed the
-validation error back to the model and retry, up to a bounded number of
-attempts -- see Prompts/07-ai-feature.md "Decisions (locked)". Never
-returns anything that hasn't passed the real validator."""
+"""The validate-and-repair loop: reason -> generate -> parse_and_validate
+(the exact branch-02 guard, reused verbatim, not reimplemented) -> on
+failure, feed the validation error back to the model and retry, up to a
+bounded number of attempts -- see Prompts/07-ai-feature.md "Decisions
+(locked)". Never returns anything that hasn't passed the real validator.
+
+When ai_enable_reasoning is True (default), the flow is two-step:
+1. reason(description) -> reasoning text (visible to user as "Thinking...")
+2. generate(description, reasoning=reasoning) -> tool call -> DAG
+
+When disabled, skips step 1 and falls back to single-call generation."""
 
 from app.ai.provider import DagProvider, ProviderError
 from app.config import settings
@@ -27,20 +33,29 @@ class DagGenerationExhaustedError(Exception):
     reason."""
 
 
-async def generate_and_validate(description: str, provider: DagProvider) -> DAGDefinition:
+async def generate_and_validate(
+    description: str, provider: DagProvider, reasoning: str | None = None
+) -> tuple[DAGDefinition, str | None]:
+    if reasoning is None and settings.ai_enable_reasoning:
+        try:
+            reasoning = await provider.reason(description)
+        except ProviderError as e:
+            raise AIProviderFailedError(str(e)) from e
+
     repair_feedback: str | None = None
     last_error: str = ""
 
-    # +1: the first attempt isn't a "repair", so max_repair_attempts=2 means
-    # up to 3 total calls to the model (1 initial + 2 repairs).
     for _ in range(settings.ai_max_repair_attempts + 1):
         try:
-            raw = await provider.generate(description, repair_feedback)
+            raw = await provider.generate(
+                description, repair_feedback=repair_feedback, reasoning=reasoning
+            )
         except ProviderError as e:
             raise AIProviderFailedError(str(e)) from e
 
         try:
-            return parse_and_validate(raw)
+            dag = parse_and_validate(raw)
+            return dag, reasoning
         except DAGValidationError as e:
             last_error = str(e)
             repair_feedback = last_error

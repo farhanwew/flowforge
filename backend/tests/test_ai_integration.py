@@ -1,10 +1,11 @@
 """End-to-end tests for POST /ai/generate-dag against the real app + a mocked
 DagProvider swapped in via app.dependency_overrides -- no live Anthropic
 call, per Prompts/07-ai-feature.md "tests required". Covers RBAC (Viewer
-denied, Editor allowed), the 422/502 error mapping, and that nothing is
-persisted -- this endpoint only ever returns a draft."""
+denied, Editor allowed), the 422/502 error mapping, reasoning output, and
+that nothing is persisted -- this endpoint only ever returns a draft."""
 
 import uuid
+from collections.abc import AsyncGenerator
 
 import httpx
 import pytest_asyncio
@@ -22,13 +23,26 @@ VALID_DAG = {
     "name": "generated",
     "steps": [{"id": "a", "type": "delay", "depends_on": [], "config": {"duration_ms": 1}}],
 }
+CANNED_REASONING = "Step-by-step: fetch data, then wait, then conditionally branch."
 
 
 class _StubProvider(DagProvider):
     def __init__(self, response: dict | Exception) -> None:
         self._response = response
 
-    async def generate(self, description: str, repair_feedback: str | None = None) -> dict:
+    async def reason(self, description: str) -> str:
+        return CANNED_REASONING
+
+    async def reason_stream(self, description: str) -> AsyncGenerator[str, None]:
+        for chunk in CANNED_REASONING.split(" "):
+            yield chunk + " "
+
+    async def generate(
+        self,
+        description: str,
+        repair_feedback: str | None = None,
+        reasoning: str | None = None,
+    ) -> dict:
         if isinstance(self._response, Exception):
             raise self._response
         return self._response
@@ -85,7 +99,9 @@ async def test_editor_gets_a_validated_dag_back(tenant_and_users) -> None:
                 json={"description": "Wait one millisecond."},
             )
         assert resp.status_code == 200, resp.text
-        assert resp.json()["dag_definition"]["name"] == "generated"
+        body = resp.json()
+        assert body["dag_definition"]["name"] == "generated"
+        assert body["reasoning"] == CANNED_REASONING
     finally:
         _clear_override()
 
