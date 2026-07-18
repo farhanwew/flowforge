@@ -14,7 +14,7 @@ import math as _math
 import random as _random
 import re as _re
 
-from simpleeval import EvalWithCompoundTypes, InvalidExpression
+from simpleeval import EvalWithCompoundTypes, InvalidExpression, ModuleWrapper
 
 
 class ExpressionError(Exception):
@@ -27,13 +27,23 @@ def evaluate_expression(expression: str, context: dict) -> object:
     `steps.fetch.output.status_code > 200`. Any exception from simpleeval
     (syntax, disallowed function, etc.) is normalized to ExpressionError so
     callers don't need to know simpleeval's exception hierarchy."""
+    # ModuleWrapper, not the raw module -- simpleeval's own
+    # _check_disallowed_items rejects any bare `types.ModuleType` value
+    # that an expression touches ("Sorry, modules are not allowed"),
+    # precisely to stop this kind of "just hand it a whole module" shortcut
+    # from becoming a sandbox escape. ModuleWrapper is simpleeval's
+    # documented opt-in for exactly this case: attribute access still goes
+    # through it (blocking private/dunder names and its own
+    # DISALLOW_METHODS list), so `json.dumps(...)` etc. now actually work
+    # instead of failing on the module reference itself, whether or not a
+    # method is even called on it.
     evaluator = EvalWithCompoundTypes(names={
         "steps": context,
-        "json": _json,
-        "datetime": _datetime,
-        "math": _math,
-        "re": _re,
-        "random": _random,
+        "json": ModuleWrapper(_json),
+        "datetime": ModuleWrapper(_datetime),
+        "math": ModuleWrapper(_math),
+        "re": ModuleWrapper(_re),
+        "random": ModuleWrapper(_random),
     })
     evaluator.functions["len"] = len
     try:
