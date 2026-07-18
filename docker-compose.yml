@@ -17,6 +17,13 @@ services:
 
   api:
     build: ./backend
+    # image: alongside build: is deliberate -- `docker compose build` builds
+    # locally and tags the result with this name; `docker compose pull`
+    # instead fetches the already-published image from GHCR without
+    # building anything. Same image as `worker` below (identical Dockerfile
+    # /backend build context, only the entrypoint differs). See
+    # docs/deployment.md and scripts/build-images.sh.
+    image: ${REGISTRY:-ghcr.io/farhanwew/flowforge}-backend:${IMAGE_TAG:-latest}
     environment:
       # Runtime role — restricted, subject to RLS unconditionally (see
       # backend/app/config.py for why this must NOT be the superuser).
@@ -54,6 +61,7 @@ services:
 
   worker:
     build: ./backend
+    image: ${REGISTRY:-ghcr.io/farhanwew/flowforge}-backend:${IMAGE_TAG:-latest}
     # Skips entrypoint.sh entirely (no migration re-run — depends_on api
     # being healthy already guarantees migrations ran) and goes straight to
     # the worker's poll loop.
@@ -71,6 +79,7 @@ services:
 
   web:
     build: ./web
+    image: ${REGISTRY:-ghcr.io/farhanwew/flowforge}-web:${IMAGE_TAG:-latest}
     ports:
       - "8080:80"
     depends_on:
