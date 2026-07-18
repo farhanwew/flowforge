@@ -3,7 +3,7 @@ forgery must both be rejected."""
 
 from datetime import UTC, datetime, timedelta
 
-from app.triggers.webhook_signing import sign, verify
+from app.triggers.webhook_signing import sign, verify, verify_github_signature
 
 SECRET = "test-webhook-secret"
 
@@ -71,3 +71,39 @@ def test_non_numeric_timestamp_rejected() -> None:
     body = b"payload"
     sig = sign(SECRET, "not-a-number", body)
     assert not verify(SECRET, "not-a-number", body, sig)
+
+
+def test_github_valid_signature_verifies() -> None:
+    import hashlib
+    import hmac
+
+    body = b'{"zen": "avoid administrative distraction"}'
+    expected = "sha256=" + hmac.new(
+        SECRET.encode(), body, hashlib.sha256
+    ).hexdigest()
+    assert verify_github_signature(SECRET, body, expected)
+
+
+def test_github_wrong_secret_rejected() -> None:
+    import hashlib
+    import hmac
+
+    body = b"payload"
+    wrong = "sha256=" + hmac.new(
+        b"wrong-secret", body, hashlib.sha256
+    ).hexdigest()
+    assert not verify_github_signature(SECRET, body, wrong)
+
+
+def test_github_tampered_body_rejected() -> None:
+    import hashlib
+    import hmac
+
+    original = b'{"event": "push"}'
+    sig = "sha256=" + hmac.new(SECRET.encode(), original, hashlib.sha256).hexdigest()
+    tampered = b'{"event": "delete"}'
+    assert not verify_github_signature(SECRET, tampered, sig)
+
+
+def test_github_missing_prefix_rejected() -> None:
+    assert not verify_github_signature(SECRET, b"body", "not-sha256=")
