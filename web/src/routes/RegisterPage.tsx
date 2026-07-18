@@ -42,6 +42,7 @@ export function RegisterPage() {
     try {
       const res = await fetch("/api/auth/register", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           tenant_name: tenantName,
@@ -58,8 +59,10 @@ export function RegisterPage() {
         } catch {}
         throw new Error(msg);
       }
-      const tokens = await res.json();
-      localStorage.setItem("flowforge.refresh_token", tokens.refresh_token);
+      // /auth/register already set the refresh cookie via Set-Cookie (same
+      // as /auth/login) -- no refresh_token in the JSON body to store
+      // anymore. The follow-up login() call re-derives full auth state the
+      // normal way.
       await login(tenantSlug, email, password);
       navigate("/", { replace: true });
     } catch (err) {

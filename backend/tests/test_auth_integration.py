@@ -71,8 +71,14 @@ async def test_login_happy_path(two_tenants_with_login_users) -> None:
     assert resp.status_code == 200
     body = resp.json()
     assert body["access_token"]
-    assert body["refresh_token"]
     assert body["token_type"] == "bearer"
+    # refresh_token no longer travels in the JSON body -- only via
+    # Set-Cookie (HttpOnly, so it's not readable from JS either).
+    assert "refresh_token" not in body
+    assert resp.cookies.get("refresh_token")
+    set_cookie_header = resp.headers.get("set-cookie", "").lower()
+    assert "httponly" in set_cookie_header
+    assert "samesite=strict" in set_cookie_header
 
 
 async def test_login_wrong_password_rejected(two_tenants_with_login_users) -> None:
@@ -110,21 +116,37 @@ async def test_refresh_rotates_token_and_grace_period_tolerates_replay(
         login_resp = await _login(
             client, tenant_slug=fx["tenant_a"].slug, email="editor@a.test", password=PASSWORD
         )
-        old_refresh = login_resp.json()["refresh_token"]
+        # Read the value straight off this response's Set-Cookie -- avoids
+        # ever touching the client-level jar, which raises CookieConflict
+        # once a cookie with the same name but a different recorded
+        # domain/path (e.g. from a manually-overridden request) exists
+        # alongside the server's actual one. Every subsequent call in this
+        # test passes its target token explicitly via a raw Cookie header
+        # instead of relying on the jar at all, so there's exactly one
+        # unambiguous way to know which token each request used.
+        old_refresh = login_resp.cookies.get("refresh_token")
+        assert old_refresh
 
-        first = await client.post("/api/auth/refresh", json={"refresh_token": old_refresh})
+        first = await client.post(
+            "/api/auth/refresh", headers={"Cookie": f"refresh_token={old_refresh}"}
+        )
         assert first.status_code == 200
-        new_refresh = first.json()["refresh_token"]
+        new_refresh = first.cookies.get("refresh_token")
         assert new_refresh != old_refresh
 
         # Immediate replay of the rotated-out token: within the grace
         # period, so it succeeds and mints yet another fresh pair.
-        replay = await client.post("/api/auth/refresh", json={"refresh_token": old_refresh})
+        replay = await client.post(
+            "/api/auth/refresh", headers={"Cookie": f"refresh_token={old_refresh}"}
+        )
         assert replay.status_code == 200
-        assert replay.json()["refresh_token"] not in (old_refresh, new_refresh)
+        replay_refresh = replay.cookies.get("refresh_token")
+        assert replay_refresh not in (old_refresh, new_refresh)
 
         # The token from the very first rotation still works too.
-        second = await client.post("/api/auth/refresh", json={"refresh_token": new_refresh})
+        second = await client.post(
+            "/api/auth/refresh", headers={"Cookie": f"refresh_token={new_refresh}"}
+        )
         assert second.status_code == 200
 
         # Backdate old_refresh's revocation past the grace period (directly
@@ -136,7 +158,9 @@ async def test_refresh_rotates_token_and_grace_period_tolerates_replay(
         row.revoked_at = datetime.now(UTC) - timedelta(seconds=30)
         await admin_session.commit()
 
-        late_replay = await client.post("/api/auth/refresh", json={"refresh_token": old_refresh})
+        late_replay = await client.post(
+            "/api/auth/refresh", headers={"Cookie": f"refresh_token={old_refresh}"}
+        )
         assert late_replay.status_code == 401
 
 
@@ -146,12 +170,20 @@ async def test_logout_revokes_refresh_token(two_tenants_with_login_users) -> Non
         login_resp = await _login(
             client, tenant_slug=fx["tenant_a"].slug, email="editor@a.test", password=PASSWORD
         )
-        refresh_token = login_resp.json()["refresh_token"]
+        refresh_token = login_resp.cookies.get("refresh_token")
+        assert refresh_token
 
-        logout_resp = await client.post("/api/auth/logout", json={"refresh_token": refresh_token})
+        logout_resp = await client.post(
+            "/api/auth/logout", headers={"Cookie": f"refresh_token={refresh_token}"}
+        )
         assert logout_resp.status_code == 204
+        # The cookie must actually be cleared client-side too -- an expired
+        # Max-Age=0 Set-Cookie, not just a server-side revoke.
+        assert "max-age=0" in logout_resp.headers.get("set-cookie", "").lower()
 
-        reuse = await client.post("/api/auth/refresh", json={"refresh_token": refresh_token})
+        reuse = await client.post(
+            "/api/auth/refresh", headers={"Cookie": f"refresh_token={refresh_token}"}
+        )
         assert reuse.status_code == 401
 
 

@@ -16,13 +16,18 @@ class LoginRequest(BaseModel):
     password: str = Field(min_length=1, max_length=200)
 
 
-class RefreshRequest(BaseModel):
-    refresh_token: str = Field(min_length=1, max_length=512)
-
-
 class TokenResponse(BaseModel):
+    """Internal shape only -- _issue_tokens still mints/returns the full
+    pair, but no route handler exposes refresh_token in a JSON body
+    anymore (it travels via Set-Cookie only). See AccessTokenOut."""
+
     access_token: str
     refresh_token: str
+    token_type: str = "bearer"
+
+
+class AccessTokenOut(BaseModel):
+    access_token: str
     token_type: str = "bearer"
 
 

@@ -27,6 +27,13 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 15
     refresh_token_expire_days: int = 30
 
+    # The refresh token cookie's Secure flag. Defaults True (production
+    # posture); the dev docker stack is plain HTTP and relies on browsers'
+    # localhost-only exception for Secure cookies over http:// -- not
+    # guaranteed for every deployment target, so this is overridable
+    # rather than hardcoded, per Prompts/20-httponly-refresh-cookie.md.
+    cookie_secure: bool = True
+
     # Frontend origin for CORS. "*" was a walking-skeleton convenience
     # (see TODO(03) that used to sit in main.py); now that auth exists,
     # requests carry bearer tokens, so a wildcard origin is no longer
