@@ -57,6 +57,8 @@ class Settings(BaseSettings):
     ai_base_url: str = "https://openrouter.ai/api/v1"
     ai_model: str = "anthropic/claude-sonnet-4.5"
     ai_max_repair_attempts: int = 2
+    ai_timeout_seconds: int = 60
+    ai_enable_reasoning: bool = True
 
 
 settings = Settings()

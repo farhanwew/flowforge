@@ -12,11 +12,12 @@ ADR 0003; only the transport/calling convention changed, so it can be
 swapped to a different OpenAI-compatible endpoint via config alone."""
 
 import json
+from collections.abc import AsyncGenerator
 from typing import Protocol
 
 import openai
 
-from app.ai.prompts import EMIT_DAG_TOOL, SYSTEM_PROMPT, build_messages
+from app.ai.prompts import EMIT_DAG_TOOL, REASONING_SYSTEM_PROMPT, SYSTEM_PROMPT, build_messages
 from app.config import settings
 
 
@@ -27,7 +28,16 @@ class ProviderError(Exception):
 
 
 class DagProvider(Protocol):
-    async def generate(self, description: str, repair_feedback: str | None = None) -> dict: ...
+    async def reason(self, description: str) -> str: ...
+
+    async def reason_stream(self, description: str) -> AsyncGenerator[str, None]: ...
+
+    async def generate(
+        self,
+        description: str,
+        repair_feedback: str | None = None,
+        reasoning: str | None = None,
+    ) -> dict: ...
 
 
 class OpenAICompatibleDagProvider:
@@ -43,19 +53,65 @@ class OpenAICompatibleDagProvider:
             if not settings.ai_api_key:
                 raise ProviderError("AI_API_KEY is not configured")
             self._client = openai.AsyncOpenAI(
-                api_key=settings.ai_api_key, base_url=settings.ai_base_url
+                api_key=settings.ai_api_key,
+                base_url=settings.ai_base_url,
+                timeout=settings.ai_timeout_seconds,
             )
         return self._client
 
-    async def generate(self, description: str, repair_feedback: str | None = None) -> dict:
+    async def reason(self, description: str) -> str:
         client = self._get_client()
         try:
             response = await client.chat.completions.create(
                 model=settings.ai_model,
-                temperature=0,  # determinism for structural consistency
+                temperature=0,
+                messages=[
+                    {"role": "system", "content": REASONING_SYSTEM_PROMPT},
+                    {"role": "user", "content": description},
+                ],
+            )
+        except openai.APIError as e:
+            raise ProviderError(f"reasoning request failed: {e}") from e
+
+        content = response.choices[0].message.content
+        if not content:
+            raise ProviderError("provider returned empty reasoning")
+        return content
+
+    async def reason_stream(self, description: str) -> AsyncGenerator[str, None]:
+        client = self._get_client()
+        try:
+            stream = await client.chat.completions.create(
+                model=settings.ai_model,
+                temperature=0,
+                messages=[
+                    {"role": "system", "content": REASONING_SYSTEM_PROMPT},
+                    {"role": "user", "content": description},
+                ],
+                stream=True,
+            )
+        except openai.APIError as e:
+            raise ProviderError(f"reasoning stream failed: {e}") from e
+
+        async for chunk in stream:
+            delta = chunk.choices[0].delta
+            if delta.content:
+                yield delta.content
+
+    async def generate(
+        self,
+        description: str,
+        repair_feedback: str | None = None,
+        reasoning: str | None = None,
+    ) -> dict:
+        client = self._get_client()
+        try:
+            response = await client.chat.completions.create(
+                model=settings.ai_model,
+                temperature=0,
                 messages=[
                     {"role": "system", "content": SYSTEM_PROMPT},
-                    *build_messages(description, repair_feedback),
+                    *build_messages(description, repair_feedback, reasoning),
                 ],
                 tools=[EMIT_DAG_TOOL],
                 tool_choice={"type": "function", "function": {"name": "emit_dag"}},

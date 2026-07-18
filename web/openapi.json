@@ -1858,6 +1858,17 @@
             "additionalProperties": true,
             "type": "object",
             "title": "Dag Definition"
+          },
+          "reasoning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning"
           }
         },
         "type": "object",

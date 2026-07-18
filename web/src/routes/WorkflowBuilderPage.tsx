@@ -10,8 +10,10 @@ import {
 import type { Node, NodeTypes } from "@xyflow/react";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
+import { Sparkles } from "lucide-react";
 
 import { AddStepTypeDialog } from "@/components/AddStepTypeDialog";
+import { AiChatPanel } from "@/components/AiChatPanel";
 import { Button } from "@/components/ui/button";
 import { BuilderStepList } from "@/components/BuilderStepList";
 import { BuilderStepNode } from "@/components/BuilderStepNode";
@@ -35,6 +37,7 @@ import { TriggerConfigSheet } from "@/components/TriggerConfigSheet";
 import { TriggerStartNode } from "@/components/TriggerStartNode";
 import type { TriggerStartNodeData } from "@/components/TriggerStartNode";
 import { useCreateWorkflow, useCurrentVersion, useUpdateWorkflow, useWorkflow } from "@/hooks/useWorkflows";
+import { toast } from "sonner";
 import { useTriggerRun } from "@/hooks/useRuns";
 import {
   useCreateSchedule,
@@ -108,6 +111,7 @@ function WorkflowBuilderInner() {
   // show" -- the real cause was an invalid DAG, e.g. an HTTP step with no
   // URL filled in yet, never even reaching the webhook-reveal step).
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [aiPanelOpen, setAiPanelOpen] = useState(false);
 
   const existingWorkflow = useWorkflow(isEditMode ? workflowId : null);
   const existingVersion = useCurrentVersion(isEditMode ? workflowId : null);
@@ -223,6 +227,38 @@ function WorkflowBuilderInner() {
       dispatch({ type: "update_retry_timeout", id, retry, timeout_ms });
     },
     [],
+  );
+
+  const onApplyAiDag = useCallback(
+    (steps: BuilderStep[], dagName?: string) => {
+      const maxSuffix = steps.reduce((max, s) => {
+        const m = /_(\d+)$/.exec(s.id);
+        return m ? Math.max(max, Number(m[1])) : max;
+      }, idCounter.current);
+      idCounter.current = maxSuffix;
+      dispatch({ type: "reset", steps });
+      if (dagName && !name) setName(dagName);
+      setAiPanelOpen(false);
+    },
+    [name],
+  );
+
+  const onAiGenerateComplete = useCallback(
+    (steps: BuilderStep[], dagName?: string) => {
+      const count = steps.length;
+      toast(
+        `AI generated ${count} step${count > 1 ? "s" : ""}`,
+        {
+          description: dagName ? `"${dagName}"` : undefined,
+          action: {
+            label: "Apply",
+            onClick: () => onApplyAiDag(steps, dagName),
+          },
+          duration: Infinity,
+        },
+      );
+    },
+    [onApplyAiDag],
   );
 
   // The Start node is a purely visual anchor -- it's never in state.steps
@@ -400,7 +436,7 @@ function WorkflowBuilderInner() {
     try {
       const workflow = await saveWorkflow();
       const result = await afterSave(workflow);
-      if (result) navigate(`/workflows/${result.id}`);
+      if (result && !isEditMode) navigate(`/workflows/${result.id}`);
     } catch (e) {
       setValidationError(errorMessage(e));
     }
@@ -477,6 +513,9 @@ function WorkflowBuilderInner() {
           <Button onClick={onSaveAndRun} disabled={isSaving || !name || state.steps.length === 0}>
             {isSaving ? "Saving..." : "Save & Run"}
           </Button>
+          <Button variant="outline" size="icon" title="AI Generate" onClick={() => setAiPanelOpen(true)}>
+            <Sparkles className="size-4" />
+          </Button>
         </div>
       </div>
 
@@ -514,21 +553,7 @@ function WorkflowBuilderInner() {
               nodeTypes={nodeTypes}
               fitView
               nodesConnectable={false}
-              // Dragging was swallowing taps/clicks on the small +/-
-              // buttons nested inside each node -- especially on touch,
-              // where a tap and the start of a drag gesture are
-              // ambiguous. Nodes don't need to be repositionable (dagre
-              // lays them out); disabling drag makes every tap
-              // unambiguously "hit this button." The step list alongside
-              // the canvas (right) is the reliable fallback either way.
               nodesDraggable={false}
-              // Selection is managed via the `selectedId` state and rendered
-              // as a ring on the node, not via React Flow's built-in
-              // selection. But in v12 NodeWrapper computes `hasPointerEvents`
-              // from `isSelectable || isDraggable || onClick || ...` and
-              // sets `pointer-events: none` when all are false -- which
-              // blocks every button inside every node. `onNodeClick` here
-              // exists solely to keep hasPointerEvents true.
               elementsSelectable={false}
               onNodeClick={() => {}}
             >
@@ -632,6 +657,13 @@ function WorkflowBuilderInner() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <AiChatPanel
+        open={aiPanelOpen}
+        onClose={() => setAiPanelOpen(false)}
+        onApplyDag={onApplyAiDag}
+        onGenerateComplete={onAiGenerateComplete}
+      />
     </div>
   );
 }
