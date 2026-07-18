@@ -473,7 +473,16 @@ async def test_webhook_unknown_token_rejected(tenant_with_editor_and_viewer) -> 
     assert resp.status_code == 401
 
 
-async def test_webhook_missing_headers_rejected(tenant_with_editor_and_viewer) -> None:
+async def test_webhook_missing_headers_accepted_as_passthrough(
+    tenant_with_editor_and_viewer,
+) -> None:
+    """No X-Hub-Signature-256 and no X-FlowForge-Signature/-Timestamp at all
+    -- deliberately NOT rejected. webhooks_router.py's "universal mode"
+    accepts an unsigned call as long as the workflow_token itself (already
+    a random UUID, unguessable) is correct, so a webhook caller that can't
+    do HMAC signing still works. This is different from a *wrong* header
+    (test_webhook_forged_body_rejected et al.), which is always rejected --
+    only the total absence of any verification header is passthrough."""
     fx = tenant_with_editor_and_viewer
     async with await _client() as client:
         headers = await _login_headers(client, tenant_slug=fx["tenant"].slug, email="editor@a.test")
@@ -483,4 +492,5 @@ async def test_webhook_missing_headers_rejected(tenant_with_editor_and_viewer) -
         resp = await client.post(
             f"/api/webhooks/{creds['webhook_token']}", content=b"payload"
         )
-    assert resp.status_code == 401
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["trigger_type"] == "webhook"
