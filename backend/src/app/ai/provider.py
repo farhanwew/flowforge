@@ -80,6 +80,7 @@ class OpenAICompatibleDagProvider:
             {
                 "model": cfg.ai_model,
                 "temperature": 0,
+                "max_tokens": 2048,
                 "messages": [
                     {"role": "system", "content": REASONING_SYSTEM_PROMPT},
                     {"role": "user", "content": description},
@@ -100,6 +101,7 @@ class OpenAICompatibleDagProvider:
         payload = {
             "model": cfg.ai_model,
             "temperature": 0,
+            "max_tokens": 2048,
             "messages": [
                 {"role": "system", "content": REASONING_SYSTEM_PROMPT},
                 {"role": "user", "content": description},
@@ -161,6 +163,7 @@ class OpenAICompatibleDagProvider:
             {
                 "model": cfg.ai_model,
                 "temperature": 0,
+                "max_tokens": 4096,
                 "messages": [
                     {"role": "system", "content": SYSTEM_PROMPT},
                     *build_messages(description, repair_feedback, reasoning),
