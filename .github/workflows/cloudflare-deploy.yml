@@ -77,6 +77,9 @@ jobs:
             echo "::error::Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID repository secret."
             exit 1
           fi
+          CLEAN_TOKEN=$(printf '%s' "$CLOUDFLARE_API_TOKEN" | sed 's/^\xef\xbb\xbf//' | tr -d '\r\n ')
+          echo "::add-mask::$CLEAN_TOKEN"
+          echo "CLOUDFLARE_API_TOKEN=$CLEAN_TOKEN" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
