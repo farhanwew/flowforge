@@ -2,47 +2,37 @@ name: CI
 
 on:
   push:
+    branches: [main, feat/cloudflare-workers-d1]
   pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   backend:
+    name: Backend (lint & test)
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: flowforge
-          POSTGRES_PASSWORD: flowforge
-          POSTGRES_DB: flowforge
-        ports:
-          - "5432:5432"
-        options: >-
-          --health-cmd "pg_isready -U flowforge"
-          --health-interval 5s --health-timeout 3s --health-retries 10
-    env:
-      # Runtime/test role — restricted, subject to RLS unconditionally.
-      DATABASE_URL: postgresql+asyncpg://flowforge_app:flowforge_app_dev_only@localhost:5432/flowforge
-      APP_DB_PASSWORD: flowforge_app_dev_only
-      # Admin/superuser role — migrations only (also creates flowforge_app).
-      ADMIN_DATABASE_URL: postgresql+asyncpg://flowforge:flowforge@localhost:5432/flowforge
-      JWT_SECRET_KEY: ci-test-secret-32-bytes-minimum-not-used-in-any-real-deployment
     defaults:
       run:
         working-directory: backend
     steps:
       - uses: actions/checkout@v4
       - name: Install uv
-        uses: astral-sh/setup-uv@v3
-      - name: Sync deps
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Sync dependencies
         run: uv sync
-      - name: Lint
-        run: uv run ruff check .
-      - name: Migrate
-        run: uv run alembic upgrade head
-      - name: Test
+      - name: Lint (ruff)
+        run: uv run ruff check src tests scripts
+      - name: Test (pytest)
         run: uv run pytest -q
+      - name: Verify OpenAPI export
+        run: uv run python scripts/export_openapi.py
 
   web:
+    name: Web (typecheck, test & build)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -52,10 +42,49 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - run: npm install
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install dependencies
+        run: npm ci
       - name: Typecheck
         run: npm run typecheck
-      - name: Test
+      - name: Test (vitest)
         run: npm run test
-      - name: Build
+      - name: Build SPA
         run: npm run build
+      - name: Upload web dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          retention-days: 1
+
+  worker-verify:
+    name: Cloudflare Worker (D1 & bundle dry-run)
+    needs: [backend, web]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download web dist artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Sync dependencies
+        run: uv sync
+      - name: Verify D1 migrations & seed locally
+        run: |
+          npx --yes wrangler d1 migrations apply flowforge-db --local -y
+          npx --yes wrangler d1 execute flowforge-db --local --file=scripts/seed_d1.sql
+      - name: Verify Python Worker bundle (dry-run)
+        run: uv run pywrangler deploy --dry-run

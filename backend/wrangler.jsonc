@@ -1,0 +1,51 @@
+{
+  "$schema": "https://developers.cloudflare.com/workers/wrangler/config-schema.json",
+  "name": "flowforge",
+  "main": "src/entry.py",
+  "compatibility_date": "2026-12-15",
+  "compatibility_flags": ["python_workers"],
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  // Serve the built React SPA directly from Cloudflare's edge; only invoke the
+  // Python Worker for /api/* requests.
+  "assets": {
+    "directory": "../web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "flowforge-db",
+      "database_id": "d3966201-3c45-45b6-86b7-e84bb395a5ff",
+      "migrations_dir": "migrations_d1"
+    }
+  ],
+  // Runs every minute to fire due schedules, sweep stale runs, and pick up any
+  // remaining pending runs. Manual and webhook runs also execute immediately
+  // via ctx.waitUntil().
+  "triggers": {
+    "crons": ["* * * * *"]
+  },
+  "routes": [
+    {
+      "pattern": "flowforge.farhan-wicaksono.me",
+      "custom_domain": true
+    }
+  ],
+  // Non-secret runtime configuration. Set JWT_SECRET_KEY and (optionally)
+  // AI_API_KEY via `wrangler secret put` for production or `.dev.vars` locally.
+  "vars": {
+    "APP_VERSION": "0.1.0-cf",
+    "COOKIE_SECURE": "true",
+    "CORS_ALLOW_ORIGINS": "https://flowforge.farhan-wicaksono.me,http://localhost:5173,http://localhost:8787",
+    "AI_BASE_URL": "https://openrouter.ai/api/v1",
+    "AI_MODEL": "anthropic/claude-sonnet-4.5",
+    "AI_ENABLE_REASONING": "true"
+  }
+}

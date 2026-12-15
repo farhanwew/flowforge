@@ -13,7 +13,7 @@ from app.ai.service import (
     DagGenerationExhaustedError,
     generate_and_validate,
 )
-from app.config import settings
+from app.config import Settings, get_settings, reset_current_settings, set_current_settings
 
 VALID_DAG = {
     "name": "test",
@@ -76,8 +76,15 @@ class FailingProvider(DagProvider):
 
 
 @pytest.fixture(autouse=True)
-def _enable_reasoning(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "ai_enable_reasoning", True)
+def _enable_reasoning():
+    cur = get_settings()
+    tok = set_current_settings(
+        Settings(**{**cur.__dict__, "ai_enable_reasoning": True})
+    )
+    try:
+        yield
+    finally:
+        reset_current_settings(tok)
 
 
 async def test_valid_on_first_try_returns_immediately() -> None:
@@ -101,11 +108,12 @@ async def test_invalid_then_valid_on_repair_succeeds() -> None:
 
 
 async def test_permanently_invalid_fails_cleanly_after_budget_exhausted() -> None:
-    responses = [INVALID_DAG_MISSING_REF] * (settings.ai_max_repair_attempts + 1)
+    max_attempts = get_settings().ai_max_repair_attempts
+    responses = [INVALID_DAG_MISSING_REF] * (max_attempts + 1)
     provider = StubProvider(responses)
     with pytest.raises(DagGenerationExhaustedError) as exc_info:
         await generate_and_validate("a workflow", provider)
-    assert len(provider.calls) == settings.ai_max_repair_attempts + 1
+    assert len(provider.calls) == max_attempts + 1
     assert "nonexistent" in str(exc_info.value)
 
 
@@ -120,7 +128,7 @@ async def test_unknown_step_type_is_rejected_same_as_a_missing_reference() -> No
         "name": "test",
         "steps": [{"id": "a", "type": "not-a-real-type", "depends_on": [], "config": {}}],
     }
-    provider = StubProvider([bad] * (settings.ai_max_repair_attempts + 1))
+    provider = StubProvider([bad] * (get_settings().ai_max_repair_attempts + 1))
     with pytest.raises(DagGenerationExhaustedError):
         await generate_and_validate("a workflow", provider)
 
@@ -133,7 +141,7 @@ async def test_cyclic_dag_is_rejected() -> None:
             {"id": "b", "type": "delay", "depends_on": ["a"], "config": {"duration_ms": 1}},
         ],
     }
-    provider = StubProvider([cyclic] * (settings.ai_max_repair_attempts + 1))
+    provider = StubProvider([cyclic] * (get_settings().ai_max_repair_attempts + 1))
     with pytest.raises(DagGenerationExhaustedError) as exc_info:
         await generate_and_validate("a workflow", provider)
     assert "cycle" in str(exc_info.value).lower()
@@ -148,11 +156,15 @@ async def test_prompt_injection_in_description_is_passed_through_as_inert_data()
     assert provider.reason_calls[0] == malicious
 
 
-async def test_reasoning_disabled_skips_reason_step(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "ai_enable_reasoning", False)
-    provider = StubProvider([VALID_DAG])
-    dag, reasoning = await generate_and_validate("a workflow", provider)
-    assert dag.name == "test"
-    assert reasoning is None
-    assert len(provider.reason_calls) == 0
-    assert len(provider.calls) == 1
+async def test_reasoning_disabled_skips_reason_step() -> None:
+    cur = get_settings()
+    tok = set_current_settings(Settings(**{**cur.__dict__, "ai_enable_reasoning": False}))
+    try:
+        provider = StubProvider([VALID_DAG])
+        dag, reasoning = await generate_and_validate("a workflow", provider)
+        assert dag.name == "test"
+        assert reasoning is None
+        assert len(provider.reason_calls) == 0
+        assert len(provider.calls) == 1
+    finally:
+        reset_current_settings(tok)

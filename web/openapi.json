@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "FlowForge API",
-    "version": "0.1.0"
+    "version": "0.1.0-cf"
   },
   "paths": {
     "/api/auth/register": {
@@ -539,7 +539,6 @@
           "workflows"
         ],
         "summary": "Trigger Run",
-        "description": "Manual trigger -- the same `enqueue_run` the cron scheduler and\nwebhook endpoint call (Prompts/05-triggers.md: don't fork the enqueue\npath).",
         "operationId": "trigger_run_api_workflows__workflow_id__runs_post",
         "security": [
           {
@@ -806,7 +805,6 @@
           "workflows"
         ],
         "summary": "Delete Version",
-        "description": "Only ever deletable if it's (a) not the current version -- a\nworkflow always needs a live definition to trigger -- and (b) never\nreferenced by any Run. (b) isn't just a style preference: `runs.\nworkflow_version_id` has `ondelete=\"RESTRICT\"` (see app/models/run.py),\nso the DB would reject the DELETE outright for a version any run has\never pointed at -- checking first turns that into a clear 409 instead\nof a raw integrity-error 500. Versions themselves are otherwise\nimmutable (see \"Versioning is copy-forward...\" in docs/workflow-crud.md)\n-- this is the one exception, and only for rows nothing depends on.",
         "operationId": "delete_version_api_workflows__workflow_id__versions__version_number__delete",
         "security": [
           {
@@ -915,7 +913,6 @@
           "runs"
         ],
         "summary": "List Runs",
-        "description": "Tenant-wide run history (all workflows) -- distinct from\n`GET /workflows/{id}/runs`, which stays scoped to one workflow for the\nworkflow-detail context. Same keyset shape as branch 04, riding the new\n`ix_runs_tenant_created` index (migration 0007).",
         "operationId": "list_runs_api_runs_get",
         "security": [
           {
@@ -1048,7 +1045,6 @@
           "runs"
         ],
         "summary": "Health Summary",
-        "description": "24h tenant-wide aggregate -- active runs, success/failure rate, avg\nduration. Second EXPLAIN candidate (Prompts/06-realtime-dashboard.md);\nsee docs/realtime.md for the full writeup, including why a composite\n`(tenant_id, status, started_at)` index was tested and NOT added:\n`active_runs` must see pending/running rows of ANY age (a stuck run\nfrom days ago still counts), so the query can only filter on\n`tenant_id` up front -- an unavoidable full tenant-scoped scan. Each\nmetric's own 24h window is applied via its own FILTER clause, not the\nouter WHERE. Raw SQL with FILTER -- clearer than composing the\nequivalent case/when through the ORM for a one-shot aggregate.",
         "operationId": "health_summary_api_runs_health_summary_get",
         "responses": {
           "200": {
@@ -1075,7 +1071,6 @@
           "runs"
         ],
         "summary": "Get Tenant Activity Events",
-        "description": "Tenant-wide signal stream -- distinct from `GET /runs/{run_id}/events`\n(per-run step detail). Registered before `/runs/{run_id}` for the same\nreason `health_summary` is: `{run_id}` is a `uuid.UUID` path param, so\nthe literal segment \"events\" would 422 trying to parse as one if this\nroute came after it. See Prompts/19-tenant-activity-sse.md.",
         "operationId": "get_tenant_activity_events_api_runs_events_get",
         "responses": {
           "200": {
@@ -1146,7 +1141,6 @@
           "runs"
         ],
         "summary": "Delete Run",
-        "description": "Hard delete -- editor+admin (same permission `delete_version` uses\nfor a destructive-but-editor-allowed action, deliberately looser than\n`delete_workflow`'s admin-only WORKFLOW_DELETE). `run_steps.run_id` and\n`execution_logs.run_id` both have ondelete=\"CASCADE\" on runs.id, so no\nmanual cleanup is needed here. A pending/running run is 409'd instead\nof deleted -- the worker may still be writing steps/logs to it.",
         "operationId": "delete_run_api_runs__run_id__delete",
         "security": [
           {
@@ -1318,7 +1312,6 @@
           "runs"
         ],
         "summary": "Get Run Events",
-        "description": "SSE stream: LISTEN-then-snapshot-then-flush on a dedicated asyncpg\nconnection (app/runs/sse.py). Tenant scope is verified here, under the\nnormal RLS-scoped session, BEFORE the raw connection (which bypasses\nRLS) is ever opened -- see Prompts/06-realtime-dashboard.md edge case 2.",
         "operationId": "get_run_events_api_runs__run_id__events_get",
         "security": [
           {
@@ -1473,7 +1466,6 @@
           "schedules"
         ],
         "summary": "Next Schedule Fire",
-        "description": "Soonest upcoming fire across the workflow's active schedules -- a\nworkflow can (rarely) have more than one active schedule row (no DB\nuniqueness constraint), so this picks the earliest, not \"the\" schedule.",
         "operationId": "next_schedule_fire_api_workflows__workflow_id__schedules_next_get",
         "security": [
           {
@@ -1522,7 +1514,6 @@
           "schedules"
         ],
         "summary": "Upcoming Schedules",
-        "description": "Tenant-wide, soonest-first -- powers the health panel's \"Upcoming\nschedules\" section. Computed in Python (not SQL) since croniter's\nnext-fire math has no SQL equivalent; the active-schedule count per\ntenant is small enough (dev-scale MVP) that scanning all of them and\nsorting in-memory is fine -- a materialized \"next_fire_at\" column\nrecomputed by the scheduler tick would be the scale-path fix.",
         "operationId": "upcoming_schedules_api_schedules_upcoming_get",
         "security": [
           {
@@ -1852,7 +1843,7 @@
     "/api/health": {
       "get": {
         "summary": "Health",
-        "description": "Walking-skeleton health check: proves API -> DB connectivity end to end.",
+        "description": "Health check: proves Worker -> D1 connectivity end to end.",
         "operationId": "health_api_health_get",
         "responses": {
           "200": {

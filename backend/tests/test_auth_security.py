@@ -1,6 +1,4 @@
-"""Pure crypto/token tests — no DB, no FastAPI. Proves password hashing and
-JWT verification behave correctly, including the "tampered claim" and
-"expired token" edge cases from Prompts/03-api-auth.md."""
+"""Pure crypto/token tests — no DB, no FastAPI."""
 
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -17,18 +15,20 @@ from app.auth.security import (
     hash_refresh_token,
     verify_password,
 )
-from app.config import settings
+from app.config import get_settings
 from app.models import Role
 
 
-def test_password_hash_roundtrip() -> None:
-    hashed = hash_password("correct horse battery staple")
-    assert verify_password("correct horse battery staple", hashed)
-    assert not verify_password("wrong password", hashed)
+@pytest.mark.asyncio
+async def test_password_hash_roundtrip() -> None:
+    hashed = await hash_password("correct horse battery staple")
+    assert await verify_password("correct horse battery staple", hashed)
+    assert not await verify_password("wrong password", hashed)
 
 
-def test_password_hash_is_not_plaintext() -> None:
-    assert hash_password("secret") != "secret"
+@pytest.mark.asyncio
+async def test_password_hash_is_not_plaintext() -> None:
+    assert await hash_password("secret") != "secret"
 
 
 def test_access_token_roundtrip() -> None:
@@ -41,6 +41,7 @@ def test_access_token_roundtrip() -> None:
 
 
 def test_expired_token_rejected() -> None:
+    cfg = get_settings()
     now = datetime.now(UTC)
     claims = {
         "sub": str(uuid.uuid4()),
@@ -49,19 +50,17 @@ def test_expired_token_rejected() -> None:
         "iat": now - timedelta(minutes=30),
         "exp": now - timedelta(minutes=15),
     }
-    expired = jwt.encode(claims, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
+    expired = jwt.encode(claims, cfg.jwt_secret_key, algorithm=cfg.jwt_algorithm)
     with pytest.raises(TokenError):
         decode_access_token(expired)
 
 
 def test_tampered_role_claim_rejected() -> None:
-    """A token re-signed with the wrong secret (simulating an attacker who
-    edited a claim and re-signed) must fail signature verification."""
     now = datetime.now(UTC)
     claims = {
         "sub": str(uuid.uuid4()),
         "tenant_id": str(uuid.uuid4()),
-        "role": "admin",  # attacker-elevated role
+        "role": "admin",
         "iat": now,
         "exp": now + timedelta(minutes=15),
     }
@@ -73,8 +72,6 @@ def test_tampered_role_claim_rejected() -> None:
 
 
 def test_token_signed_with_none_algorithm_rejected() -> None:
-    """The classic `alg: none` JWT bypass — decode_access_token pins the
-    algorithm allowlist, so this must never validate."""
     now = datetime.now(UTC)
     claims = {
         "sub": str(uuid.uuid4()),

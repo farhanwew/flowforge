@@ -2,6 +2,7 @@
 __pycache__/
 *.py[cod]
 .venv/
+.venv-workers/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
@@ -17,7 +18,14 @@ web/dist/
 
 # Env / secrets
 .env
+.dev.vars
 *.local
+
+# Cloudflare Workers / Wrangler / Pywrangler
+.wrangler/
+backend/src/vendor/
+python_modules/
+worker-configuration.d.ts
 
 # OS / editor
 .DS_Store

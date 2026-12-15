@@ -171,12 +171,7 @@ export interface paths {
         /** List Runs */
         get: operations["list_runs_api_workflows__workflow_id__runs_get"];
         put?: never;
-        /**
-         * Trigger Run
-         * @description Manual trigger -- the same `enqueue_run` the cron scheduler and
-         *     webhook endpoint call (Prompts/05-triggers.md: don't fork the enqueue
-         *     path).
-         */
+        /** Trigger Run */
         post: operations["trigger_run_api_workflows__workflow_id__runs_post"];
         delete?: never;
         options?: never;
@@ -211,18 +206,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /**
-         * Delete Version
-         * @description Only ever deletable if it's (a) not the current version -- a
-         *     workflow always needs a live definition to trigger -- and (b) never
-         *     referenced by any Run. (b) isn't just a style preference: `runs.
-         *     workflow_version_id` has `ondelete="RESTRICT"` (see app/models/run.py),
-         *     so the DB would reject the DELETE outright for a version any run has
-         *     ever pointed at -- checking first turns that into a clear 409 instead
-         *     of a raw integrity-error 500. Versions themselves are otherwise
-         *     immutable (see "Versioning is copy-forward..." in docs/workflow-crud.md)
-         *     -- this is the one exception, and only for rows nothing depends on.
-         */
+        /** Delete Version */
         delete: operations["delete_version_api_workflows__workflow_id__versions__version_number__delete"];
         options?: never;
         head?: never;
@@ -253,13 +237,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * List Runs
-         * @description Tenant-wide run history (all workflows) -- distinct from
-         *     `GET /workflows/{id}/runs`, which stays scoped to one workflow for the
-         *     workflow-detail context. Same keyset shape as branch 04, riding the new
-         *     `ix_runs_tenant_created` index (migration 0007).
-         */
+        /** List Runs */
         get: operations["list_runs_api_runs_get"];
         put?: never;
         post?: never;
@@ -276,19 +254,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Health Summary
-         * @description 24h tenant-wide aggregate -- active runs, success/failure rate, avg
-         *     duration. Second EXPLAIN candidate (Prompts/06-realtime-dashboard.md);
-         *     see docs/realtime.md for the full writeup, including why a composite
-         *     `(tenant_id, status, started_at)` index was tested and NOT added:
-         *     `active_runs` must see pending/running rows of ANY age (a stuck run
-         *     from days ago still counts), so the query can only filter on
-         *     `tenant_id` up front -- an unavoidable full tenant-scoped scan. Each
-         *     metric's own 24h window is applied via its own FILTER clause, not the
-         *     outer WHERE. Raw SQL with FILTER -- clearer than composing the
-         *     equivalent case/when through the ORM for a one-shot aggregate.
-         */
+        /** Health Summary */
         get: operations["health_summary_api_runs_health_summary_get"];
         put?: never;
         post?: never;
@@ -305,14 +271,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get Tenant Activity Events
-         * @description Tenant-wide signal stream -- distinct from `GET /runs/{run_id}/events`
-         *     (per-run step detail). Registered before `/runs/{run_id}` for the same
-         *     reason `health_summary` is: `{run_id}` is a `uuid.UUID` path param, so
-         *     the literal segment "events" would 422 trying to parse as one if this
-         *     route came after it. See Prompts/19-tenant-activity-sse.md.
-         */
+        /** Get Tenant Activity Events */
         get: operations["get_tenant_activity_events_api_runs_events_get"];
         put?: never;
         post?: never;
@@ -333,15 +292,7 @@ export interface paths {
         get: operations["get_run_api_runs__run_id__get"];
         put?: never;
         post?: never;
-        /**
-         * Delete Run
-         * @description Hard delete -- editor+admin (same permission `delete_version` uses
-         *     for a destructive-but-editor-allowed action, deliberately looser than
-         *     `delete_workflow`'s admin-only WORKFLOW_DELETE). `run_steps.run_id` and
-         *     `execution_logs.run_id` both have ondelete="CASCADE" on runs.id, so no
-         *     manual cleanup is needed here. A pending/running run is 409'd instead
-         *     of deleted -- the worker may still be writing steps/logs to it.
-         */
+        /** Delete Run */
         delete: operations["delete_run_api_runs__run_id__delete"];
         options?: never;
         head?: never;
@@ -389,13 +340,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get Run Events
-         * @description SSE stream: LISTEN-then-snapshot-then-flush on a dedicated asyncpg
-         *     connection (app/runs/sse.py). Tenant scope is verified here, under the
-         *     normal RLS-scoped session, BEFORE the raw connection (which bypasses
-         *     RLS) is ever opened -- see Prompts/06-realtime-dashboard.md edge case 2.
-         */
+        /** Get Run Events */
         get: operations["get_run_events_api_runs__run_id__events_get"];
         put?: never;
         post?: never;
@@ -430,12 +375,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Next Schedule Fire
-         * @description Soonest upcoming fire across the workflow's active schedules -- a
-         *     workflow can (rarely) have more than one active schedule row (no DB
-         *     uniqueness constraint), so this picks the earliest, not "the" schedule.
-         */
+        /** Next Schedule Fire */
         get: operations["next_schedule_fire_api_workflows__workflow_id__schedules_next_get"];
         put?: never;
         post?: never;
@@ -452,15 +392,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Upcoming Schedules
-         * @description Tenant-wide, soonest-first -- powers the health panel's "Upcoming
-         *     schedules" section. Computed in Python (not SQL) since croniter's
-         *     next-fire math has no SQL equivalent; the active-schedule count per
-         *     tenant is small enough (dev-scale MVP) that scanning all of them and
-         *     sorting in-memory is fine -- a materialized "next_fire_at" column
-         *     recomputed by the scheduler tick would be the scale-path fix.
-         */
+        /** Upcoming Schedules */
         get: operations["upcoming_schedules_api_schedules_upcoming_get"];
         put?: never;
         post?: never;
@@ -565,7 +497,7 @@ export interface paths {
         };
         /**
          * Health
-         * @description Walking-skeleton health check: proves API -> DB connectivity end to end.
+         * @description Health check: proves Worker -> D1 connectivity end to end.
          */
         get: operations["health_api_health_get"];
         put?: never;

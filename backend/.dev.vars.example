@@ -1,0 +1,5 @@
+# Copy to backend/.dev.vars for local `uv run pywrangler dev` runs.
+# Never commit .dev.vars. For production, set these with `wrangler secret put`.
+JWT_SECRET_KEY=dev-only-change-me-in-any-real-deployment-32bytes-min
+COOKIE_SECURE=false
+# AI_API_KEY=sk-or-v1-...

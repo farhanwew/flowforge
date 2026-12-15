@@ -1,58 +1,48 @@
-import uuid
-from collections.abc import AsyncIterator
+"""Shared pytest fixtures for the Cloudflare Workers + D1 (SQLite) backend.
 
-import pytest_asyncio
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+Every test gets an isolated in-memory SqliteDatabase initialized with
+`migrations_d1/0001_initial_schema.sql` and a deterministic Settings instance.
+"""
 
-from app.config import settings
-from app.models import Role, User
-from app.models.tenant import Tenant
+from collections.abc import Iterator
 
+import pytest
 
-@pytest_asyncio.fixture
-async def admin_session() -> AsyncIterator[AsyncSession]:
-    """Connects as the superuser/owner — bypasses RLS unconditionally. Used
-    only to arrange cross-tenant fixture data; never to assert isolation
-    (that would prove nothing, since RLS wouldn't be in effect)."""
-    engine = create_async_engine(settings.admin_database_url)
-    session_factory = async_sessionmaker(engine, expire_on_commit=False)
-    async with session_factory() as session:
-        yield session
-    await engine.dispose()
+from app.config import Settings, reset_current_settings, set_current_settings
+from app.db import (
+    SqliteDatabase,
+    reset_background_scheduler,
+    reset_current_db,
+    set_background_scheduler,
+    set_current_db,
+)
 
 
-@pytest_asyncio.fixture
-async def app_engine():
-    """The restricted `flowforge_app` role — the same one the API and this
-    test's assertions must go through for an RLS test to mean anything."""
-    engine = create_async_engine(settings.database_url)
-    yield engine
-    await engine.dispose()
-
-
-@pytest_asyncio.fixture
-async def two_tenants_with_users(admin_session: AsyncSession):
-    """Two tenants, each with one user, created via the admin (RLS-bypassing)
-    connection — the correct way to arrange fixture data that spans tenants,
-    since no single app.tenant_id could see both while scoped."""
-    tenant_a = Tenant(name="Tenant A", slug=f"tenant-a-{uuid.uuid4().hex[:8]}")
-    tenant_b = Tenant(name="Tenant B", slug=f"tenant-b-{uuid.uuid4().hex[:8]}")
-    admin_session.add_all([tenant_a, tenant_b])
-    await admin_session.flush()
-
-    user_a = User(
-        tenant_id=tenant_a.id,
-        email="user@a.test",
-        password_hash="x",
-        role=Role.ADMIN,
+@pytest.fixture(autouse=True)
+def test_env_and_db() -> Iterator[SqliteDatabase]:
+    db = SqliteDatabase(":memory:")
+    db.apply_migrations()
+    cfg = Settings(
+        jwt_secret_key="test-secret-key-at-least-32-bytes-long-for-hs256",
+        cookie_secure=False,
+        ai_enable_reasoning=False,
     )
-    user_b = User(
-        tenant_id=tenant_b.id,
-        email="user@b.test",
-        password_hash="x",
-        role=Role.ADMIN,
-    )
-    admin_session.add_all([user_a, user_b])
-    await admin_session.commit()
+    settings_tok = set_current_settings(cfg)
+    db_tok = set_current_db(db)
+    # By default in tests, background run execution is captured cleanly rather
+    # than racing the test assertions; tests that want execution call
+    # claim_and_execute_run / run_cron_tick directly.
+    pending_coros: list = []
 
-    return tenant_a.id, tenant_b.id
+    def _capture(coro) -> None:
+        coro.close()
+        pending_coros.append(coro)
+
+    bg_tok = set_background_scheduler(_capture)
+    try:
+        yield db
+    finally:
+        reset_background_scheduler(bg_tok)
+        reset_current_db(db_tok)
+        reset_current_settings(settings_tok)
+        db.close()
